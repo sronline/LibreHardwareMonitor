@@ -4,7 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
-using System.Threading;
+using LibreHardwareMonitor.KernelDriver;
 
 // ReSharper disable InconsistentNaming
 
@@ -12,14 +12,9 @@ namespace LibreHardwareMonitor.Hardware;
 
 internal class RyzenSMU
 {
-    private const byte SMU_PCI_ADDR_REG = 0xC4;
-    private const byte SMU_PCI_DATA_REG = 0xC8;
-    private const uint SMU_REQ_MAX_ARGS = 6;
-    private const uint SMU_RETRIES_MAX = 8096;
-
     private readonly CpuCodeName _cpuCodeName;
-    private readonly Mutex _mutex = new();
     private readonly bool _supportedCPU;
+    private readonly string _pmTableInitializationError;
 
     private readonly Dictionary<uint, Dictionary<uint, SmuSensorType>> _supportedPmTableVersions = new()
     {
@@ -84,22 +79,24 @@ internal class RyzenSMU
                 { 50, new SmuSensorType { Name = "Uncore", Type = SensorType.Clock, Scale = 1 } },
                 { 51, new SmuSensorType { Name = "Memory", Type = SensorType.Clock, Scale = 1 } },
                 { 127, new SmuSensorType { Name = "SoC", Type = SensorType.Temperature, Scale = 1 } },
-                { 268, new SmuSensorType { Name = "Core #1 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
-                { 269, new SmuSensorType { Name = "Core #2 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
-                { 270, new SmuSensorType { Name = "Core #3 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
-                { 271, new SmuSensorType { Name = "Core #4 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
-                { 272, new SmuSensorType { Name = "Core #5 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
-                { 273, new SmuSensorType { Name = "Core #6 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
-                { 274, new SmuSensorType { Name = "Core #7 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
-                { 275, new SmuSensorType { Name = "Core #8 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
-                { 276, new SmuSensorType { Name = "Core #9 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
-                { 277, new SmuSensorType { Name = "Core #10 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
-                { 278, new SmuSensorType { Name = "Core #11 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
-                { 279, new SmuSensorType { Name = "Core #12 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
-                { 280, new SmuSensorType { Name = "Core #13 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
-                { 281, new SmuSensorType { Name = "Core #14 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
-                { 282, new SmuSensorType { Name = "Core #15 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
-                { 283, new SmuSensorType { Name = "Core #16 (Effective)", Type = SensorType.Clock, Scale = 1000 } }
+
+                //Core effective clock is now calculated in Amd17Cpu/Core
+                //{ 268, new SmuSensorType { Name = "Core #1 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
+                //{ 269, new SmuSensorType { Name = "Core #2 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
+                //{ 270, new SmuSensorType { Name = "Core #3 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
+                //{ 271, new SmuSensorType { Name = "Core #4 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
+                //{ 272, new SmuSensorType { Name = "Core #5 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
+                //{ 273, new SmuSensorType { Name = "Core #6 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
+                //{ 274, new SmuSensorType { Name = "Core #7 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
+                //{ 275, new SmuSensorType { Name = "Core #8 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
+                //{ 276, new SmuSensorType { Name = "Core #9 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
+                //{ 277, new SmuSensorType { Name = "Core #10 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
+                //{ 278, new SmuSensorType { Name = "Core #11 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
+                //{ 279, new SmuSensorType { Name = "Core #12 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
+                //{ 280, new SmuSensorType { Name = "Core #13 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
+                //{ 281, new SmuSensorType { Name = "Core #14 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
+                //{ 282, new SmuSensorType { Name = "Core #15 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
+                //{ 283, new SmuSensorType { Name = "Core #16 (Effective)", Type = SensorType.Clock, Scale = 1000 } }
             }
         },
         {
@@ -144,57 +141,121 @@ internal class RyzenSMU
                 //{ 371, new SmuSensorType { Name = "Core #15 (Effective)", Type = SensorType.Clock, Scale = 1000 } },
                 //{ 372, new SmuSensorType { Name = "Core #16 (Effective)", Type = SensorType.Clock, Scale = 1000 } }
             }
-        }
+        },
+        {
+            // Granite Ridge desktop (Ryzen 9 9950X3D, SMU 98.84.0, AGESA 1.3.0.1b PatchA). Same layout as 0x00621202,
+            // except that indices 0 and 1 stay zero: the PPT limit is at 2. The PPT held against that limit is at 277
+            // (3 and 26 are faster, noisier copies of it).
+            0x00620205, new Dictionary<uint, SmuSensorType>
+            {
+                { 2, new SmuSensorType { Name = "CPU PPT Limit", Type = SensorType.Power, Scale = 1 } },
+                { 277, new SmuSensorType { Name = "CPU PPT", Type = SensorType.Power, Scale = 1 } },
+                { 8, new SmuSensorType { Name = "TDC Limit", Type = SensorType.Current, Scale = 1 } },
+                { 63, new SmuSensorType { Name = "EDC Limit", Type = SensorType.Current, Scale = 1 } },
+                { 9, new SmuSensorType { Name = "TDC", Type = SensorType.Current, Scale = 1 } },
+                { 51, new SmuSensorType { Name = "EDC", Type = SensorType.Current, Scale = 1 } },
+                { 10, new SmuSensorType { Name = "CPU Temperature Limit", Type = SensorType.Temperature, Scale = 1 } },
+                { 11, new SmuSensorType { Name = "Package", Type = SensorType.Temperature, Scale = 1 } },
+                { 595, new SmuSensorType { Name = "L3 (CCD1)", Type = SensorType.Temperature, Scale = 1 } },
+                { 596, new SmuSensorType { Name = "L3 (CCD2)", Type = SensorType.Temperature, Scale = 1 } },
+                { 278, new SmuSensorType { Name = "IOD Hotspot", Type = SensorType.Temperature, Scale = 1 } },
+                { 52, new SmuSensorType { Name = "VDDCR VDD", Type = SensorType.Temperature, Scale = 1 } },
+                { 57, new SmuSensorType { Name = "VDDCR SoC", Type = SensorType.Temperature, Scale = 1 } },
+                { 62, new SmuSensorType { Name = "VDD Misc", Type = SensorType.Temperature, Scale = 1 } },
+                { 21, new SmuSensorType { Name = "SoC Power", Type = SensorType.Power, Scale = 1 } },
+                { 54, new SmuSensorType { Name = "SoC Voltage", Type = SensorType.Voltage, Scale = 1 } },
+                { 55, new SmuSensorType { Name = "SoC Current", Type = SensorType.Current, Scale = 1 } },
+                { 71, new SmuSensorType { Name = "Fabric", Type = SensorType.Clock, Scale = 1 } },
+                { 75, new SmuSensorType { Name = "Uncore", Type = SensorType.Clock, Scale = 1 } },
+                { 79, new SmuSensorType { Name = "Memory", Type = SensorType.Clock, Scale = 1 } },
+                { 275, new SmuSensorType { Name = "VDDCR VDD", Type = SensorType.Voltage, Scale = 1 } },
+                { 58, new SmuSensorType { Name = "VDD Misc", Type = SensorType.Voltage, Scale = 1 } },
+                { 83, new SmuSensorType { Name = "VDDCR SoC", Type = SensorType.Voltage, Scale = 1 } },
+                { 259, new SmuSensorType { Name = "CLDO VDDG IOD", Type = SensorType.Voltage, Scale = 1 } },
+                { 261, new SmuSensorType { Name = "CLDO VDDG CCD", Type = SensorType.Voltage, Scale = 1 } },
+                { 269, new SmuSensorType { Name = "CLDO VDDP", Type = SensorType.Voltage, Scale = 1 } },
+            }
+        },
+        {
+            // Zen 5 (Granite Ridge)
+            0x00621202, new Dictionary<uint, SmuSensorType>
+            {
+                { 0, new SmuSensorType { Name = "CPU PPT Limit", Type = SensorType.Power, Scale = 1 } },
+                { 1, new SmuSensorType { Name = "CPU PPT", Type = SensorType.Power, Scale = 1 } },
+                { 2, new SmuSensorType { Name = "PPT Fast Limit", Type = SensorType.Power, Scale = 1 } },
+                { 3, new SmuSensorType { Name = "PPT Slow", Type = SensorType.Power, Scale = 1 } },
+                { 26, new SmuSensorType { Name = "PPT Fast", Type = SensorType.Power, Scale = 1 } },
+                { 8, new SmuSensorType { Name = "TDC Limit", Type = SensorType.Current, Scale = 1 } },
+                { 63, new SmuSensorType { Name = "EDC Limit", Type = SensorType.Current, Scale = 1 } },
+                { 9, new SmuSensorType { Name = "TDC", Type = SensorType.Current, Scale = 1 } },
+                { 51, new SmuSensorType { Name = "EDC", Type = SensorType.Current, Scale = 1 } },
+                { 10, new SmuSensorType { Name = "CPU Temperature Limit", Type = SensorType.Temperature, Scale = 1 } },
+                { 11, new SmuSensorType { Name = "Package", Type = SensorType.Temperature, Scale = 1 } },
+                { 595, new SmuSensorType { Name = "L3 (CCD1)", Type = SensorType.Temperature, Scale = 1 } },
+                { 596, new SmuSensorType { Name = "L3 (CCD2)", Type = SensorType.Temperature, Scale = 1 } },
+                { 52, new SmuSensorType { Name = "VDDCR VDD", Type = SensorType.Temperature, Scale = 1 } },
+                { 57, new SmuSensorType { Name = "VDDCR SoC", Type = SensorType.Temperature, Scale = 1 } },
+                { 62, new SmuSensorType { Name = "VDD Misc", Type = SensorType.Temperature, Scale = 1 } },
+                { 21, new SmuSensorType { Name = "SoC Power", Type = SensorType.Power, Scale = 1 } },
+                { 54, new SmuSensorType { Name = "SoC Voltage", Type = SensorType.Voltage, Scale = 1 } },
+                { 55, new SmuSensorType { Name = "SoC Current", Type = SensorType.Current, Scale = 1 } },
+                { 71, new SmuSensorType { Name = "Fabric", Type = SensorType.Clock, Scale = 1 } },
+                { 75, new SmuSensorType { Name = "Uncore", Type = SensorType.Clock, Scale = 1 } },
+                { 79, new SmuSensorType { Name = "Memory", Type = SensorType.Clock, Scale = 1 } },
+                { 58, new SmuSensorType { Name = "VDD Misc", Type = SensorType.Voltage, Scale = 1 } },
+                { 83, new SmuSensorType { Name = "VDDCR SoC", Type = SensorType.Voltage, Scale = 1 } },
+                { 259, new SmuSensorType { Name = "CLDO VDDG IOD", Type = SensorType.Voltage, Scale = 1 } },
+                { 261, new SmuSensorType { Name = "CLDO VDDG CCD", Type = SensorType.Voltage, Scale = 1 } },
+                { 269, new SmuSensorType { Name = "CLDO VDDP", Type = SensorType.Voltage, Scale = 1 } },
+            }
+        },
     };
 
-    private uint _argsAddr;
-    private uint _cmdAddr;
-    private uint _dramAddrHi;
-    private uint _dramBaseAddr;
     private uint _pmTableSize;
     private uint _pmTableSizeAlt;
     private uint _pmTableVersion;
-    private uint _rspAddr;
+    private uint _dramBaseAddr;
 
-    public RyzenSMU(uint family, uint model, uint packageType)
+    private readonly IRyzenSmu _ryzenSmu;
+
+    public RyzenSMU()
     {
-        _cpuCodeName = GetCpuCodeName(family, model, packageType);
-
-        _supportedCPU = Environment.Is64BitOperatingSystem == Environment.Is64BitProcess && SetAddresses(_cpuCodeName);
-
-        if (_supportedCPU && InpOut.Open())
-            SetupPmTableAddrAndSize();
-    }
-
-    private static CpuCodeName GetCpuCodeName(uint family, uint model, uint packageType)
-    {
-        return family switch
+        try
         {
-            0x17 => model switch
+            _ryzenSmu = HardwareDriver.Instance.CreateRyzenSmu();
+
+            _cpuCodeName = (CpuCodeName)_ryzenSmu.GetCodeName();
+            if (_cpuCodeName == CpuCodeName.Undefined || !Enum.IsDefined(typeof(CpuCodeName), _cpuCodeName))
             {
-                0x01 => packageType == 7 ? CpuCodeName.Threadripper : CpuCodeName.SummitRidge,
-                0x08 => packageType == 7 ? CpuCodeName.Colfax : CpuCodeName.PinnacleRidge,
-                0x11 => CpuCodeName.RavenRidge,
-                0x18 => packageType == 2 ? CpuCodeName.RavenRidge2 : CpuCodeName.Picasso,
-                0x20 => CpuCodeName.Dali,
-                0x31 => CpuCodeName.CastlePeak,
-                0x60 => CpuCodeName.Renoir,
-                0x71 => CpuCodeName.Matisse,
-                0x90 => CpuCodeName.Vangogh,
-                _ => CpuCodeName.Undefined
-            },
-            0x19 => model switch
+                _pmTableInitializationError = "Unknown CPU code name.";
+                return;
+            }
+
+            _ryzenSmu.ResolvePmTable(out _pmTableVersion, out _dramBaseAddr);
+            if (_pmTableVersion == 0 && _dramBaseAddr == 0)
             {
-                0x00 => CpuCodeName.Milan,
-                0x20 or 0x21 => CpuCodeName.Vermeer,
-                0x40 => CpuCodeName.Rembrandt,
-                0x50 => CpuCodeName.Cezanne,
-                0x61 => CpuCodeName.Raphael,
-                _ => CpuCodeName.Undefined
-            },
-            _ => CpuCodeName.Undefined
-        };
+                _pmTableInitializationError = "PM table unavailable.";
+                return;
+            }
+
+            SetupPmTableSize();
+            if (_pmTableSize == 0)
+            {
+                _pmTableInitializationError = "Unknown PM table size.";
+                return;
+            }
+
+            _supportedCPU = true;
+        }
+        catch (Exception e)
+        {
+            _pmTableInitializationError = e.Message;
+        }
     }
+
+    public uint PmTableVersion => _pmTableVersion;
+
+    public void Close() => _ryzenSmu?.Close();
 
     public string GetReport()
     {
@@ -212,64 +273,34 @@ internal class RyzenSMU
             r.AppendLine($" PM table start address: 0x{_dramBaseAddr:X8}");
             r.AppendLine();
             r.AppendLine(" PM table dump:");
-            r.AppendLine("  Idx    Offset   Value");
-            r.AppendLine(" ------------------------");
 
-            float[] pm_values = GetPmTable();
-            for (int i = 0; i < pm_values.Length; i++)
+            try
             {
-                r.AppendLine($" {i,4}    0x{i * 4:X3}    {pm_values[i]}");
+                float[] pm_values = UpdateAndReadDram();
+                if (pm_values.Length == 0)
+                {
+                    r.AppendLine("  PM table data unavailable.");
+                    return r.ToString();
+                }
+
+                r.AppendLine("  Idx    Offset   Value");
+                r.AppendLine(" ------------------------");
+                for (int i = 0; i < pm_values.Length; i++)
+                {
+                    r.AppendLine($" {i,4}    0x{i * 4:X3}    {pm_values[i]}");
+                }
             }
+            catch (Exception e)
+            {
+                r.AppendLine($" Exception: {e.Message}");
+            }
+        }
+        else
+        {
+            r.AppendLine($" Initialization error: {_pmTableInitializationError}");
         }
 
         return r.ToString();
-    }
-
-    private bool SetAddresses(CpuCodeName codeName)
-    {
-        switch (codeName)
-        {
-            case CpuCodeName.CastlePeak:
-            case CpuCodeName.Matisse:
-            case CpuCodeName.Vermeer:
-            case CpuCodeName.Raphael:
-                _cmdAddr = 0x3B10524;
-                _rspAddr = 0x3B10570;
-                _argsAddr = 0x3B10A40;
-                return true;
-
-            case CpuCodeName.Colfax:
-            case CpuCodeName.SummitRidge:
-            case CpuCodeName.Threadripper:
-            case CpuCodeName.PinnacleRidge:
-                _cmdAddr = 0x3B1051C;
-                _rspAddr = 0x3B10568;
-                _argsAddr = 0x3B10590;
-                return true;
-
-            case CpuCodeName.Renoir:
-            case CpuCodeName.Picasso:
-            case CpuCodeName.RavenRidge:
-            case CpuCodeName.RavenRidge2:
-            case CpuCodeName.Dali:
-                _cmdAddr = 0x3B10A20;
-                _rspAddr = 0x3B10A80;
-                _argsAddr = 0x3B10A88;
-                return true;
-
-            default:
-                return false;
-        }
-    }
-
-    public uint GetSmuVersion()
-    {
-        uint[] args = { 1 };
-
-        if (SendCommand(0x02, ref args))
-            return args[0];
-
-        return 0;
     }
 
     public Dictionary<uint, SmuSensorType> GetPmTableStructure()
@@ -282,56 +313,53 @@ internal class RyzenSMU
 
     public bool IsPmTableLayoutDefined()
     {
-        return _supportedPmTableVersions.ContainsKey(_pmTableVersion);
+        return _supportedCPU && _supportedPmTableVersions.ContainsKey(_pmTableVersion);
     }
 
     public float[] GetPmTable()
     {
-        if (!_supportedCPU || !TransferTableToDram())
-            return new float[] { 0 };
+        if (!_supportedCPU)
+            return [];
 
-        float[] table = ReadDramToArray();
-
-        // Fix for Zen+ empty values on first call.
-        if (table.Length == 0 || table[0] == 0)
+        float[] table = [];
+        for (int tries_left = 2; tries_left != 0; --tries_left)
         {
-            Thread.Sleep(10);
-            TransferTableToDram();
-            table = ReadDramToArray();
+            try
+            {
+                table = UpdateAndReadDram();
+            }
+            catch
+            {
+                table = [];
+            }
+
+            if (table.Length > 0 && table[0] != 0)
+            {
+                return table;
+            }
         }
 
         return table;
     }
 
-    private float[] ReadDramToArray()
+    private float[] UpdateAndReadDram()
     {
+        int wordCount = (int)((_pmTableSize + 7) / 8);
+        _ryzenSmu.UpdatePmTable();
+
+        long[] read = _ryzenSmu.ReadPmTable(wordCount);
+
+        if (read.Length < wordCount)
+            return [];
+
         float[] table = new float[_pmTableSize / 4];
-
-        IntPtr pMemory = Environment.Is64BitProcess ? new IntPtr(_dramBaseAddr | (long)_dramAddrHi << 32) : new IntPtr(_dramBaseAddr);
-
-        byte[] bytes = InpOut.ReadMemory(pMemory, _pmTableSize);
-        if (bytes != null)
-            Buffer.BlockCopy(bytes, 0, table, 0, bytes.Length);
+        Buffer.BlockCopy(read, 0, table, 0, (int)_pmTableSize);
 
         return table;
     }
 
-    private bool SetupPmTableAddrAndSize()
-    {
-        if (_pmTableSize == 0)
-            SetupPmTableSize();
-
-        if (_dramBaseAddr == 0)
-            SetupDramBaseAddr();
-
-        return _dramBaseAddr != 0 && _pmTableSize != 0;
-    }
-
     private void SetupPmTableSize()
     {
-        if (!GetPmTableVersion(ref _pmTableVersion))
-            return;
-
         switch (_cpuCodeName)
         {
             case CpuCodeName.Matisse:
@@ -444,288 +472,23 @@ internal class RyzenSMU
 
                 break;
 
-            default:
-                return;
-        }
-    }
-
-    private bool GetPmTableVersion(ref uint version)
-    {
-        uint[] args = { 0 };
-        uint fn;
-
-        switch (_cpuCodeName)
-        {
-            case CpuCodeName.RavenRidge:
-            case CpuCodeName.Picasso:
-                fn = 0x0c;
-                break;
-            case CpuCodeName.Matisse:
-            case CpuCodeName.Vermeer:
-                fn = 0x08;
-                break;
-            case CpuCodeName.Renoir:
-                fn = 0x06;
-                break;
-            case CpuCodeName.Raphael:
-                fn = 0x05;
-                break;
-            default:
-                return false;
-        }
-
-        bool ret = SendCommand(fn, ref args);
-        version = args[0];
-
-        return ret;
-    }
-
-    private void SetupAddrClass1(uint[] fn)
-    {
-        uint[] args = { 1, 1 };
-
-        bool command = SendCommand(fn[0], ref args);
-        if (!command)
-            return;
-
-        _dramBaseAddr = args[0];
-        _dramAddrHi = args[1];
-    }
-
-    private void SetupAddrClass2(uint[] fn)
-    {
-        uint[] args = { 0, 0, 0, 0, 0, 0 };
-
-        bool command = SendCommand(fn[0], ref args);
-        if (!command)
-            return;
-
-        args = new uint[] { 0 };
-        command = SendCommand(fn[1], ref args);
-        if (!command)
-            return;
-
-        _dramBaseAddr = args[0];
-    }
-
-    private void SetupAddrClass3(uint[] fn)
-    {
-        uint[] parts = { 0, 0 };
-
-        // == Part 1 ==
-        uint[] args = { 3 };
-        bool command = SendCommand(fn[0], ref args);
-        if (!command)
-            return;
-
-        args = new uint[] { 3 };
-        command = SendCommand(fn[2], ref args);
-        if (!command)
-            return;
-
-        // 1st Base.
-        parts[0] = args[0];
-        // == Part 1 End ==
-
-        // == Part 2 ==
-        args = new uint[] { 3 };
-        command = SendCommand(fn[1], ref args);
-        if (!command)
-            return;
-
-        args = new uint[] { 5 };
-        command = SendCommand(fn[0], ref args);
-        if (!command)
-            return;
-
-        args = new uint[] { 5 };
-        command = SendCommand(fn[2], ref args);
-        if (!command)
-            return;
-
-        // 2nd base.
-        parts[1] = args[0];
-        // == Part 2 End ==
-
-        _dramBaseAddr = parts[0] & 0xFFFFFFFF;
-    }
-
-    private void SetupDramBaseAddr()
-    {
-        uint[] fn = { 0, 0, 0 };
-
-        switch (_cpuCodeName)
-        {
-            case CpuCodeName.Raphael:
-                fn[0] = 0x04;
-                SetupAddrClass1(fn);
-                return;
-            case CpuCodeName.Vermeer:
-            case CpuCodeName.Matisse:
-            case CpuCodeName.CastlePeak:
-                fn[0] = 0x06;
-                SetupAddrClass1(fn);
-                return;
-            case CpuCodeName.Renoir:
-                fn[0] = 0x66;
-                SetupAddrClass1(fn);
-                return;
-            case CpuCodeName.Colfax:
-            case CpuCodeName.PinnacleRidge:
-                fn[0] = 0x0b;
-                fn[1] = 0x0c;
-                SetupAddrClass2(fn);
-                return;
-            case CpuCodeName.Dali:
-            case CpuCodeName.Picasso:
-            case CpuCodeName.RavenRidge:
-            case CpuCodeName.RavenRidge2:
-                fn[0] = 0x0a;
-                fn[1] = 0x3d;
-                fn[2] = 0x0b;
-                SetupAddrClass3(fn);
-                return;
-            default:
-                return;
-        }
-    }
-
-    public bool TransferTableToDram()
-    {
-        uint[] args = { 0 };
-        uint fn;
-
-        switch (_cpuCodeName)
-        {
-            case CpuCodeName.Raphael:
-                fn = 0x03;
-                break;
-            case CpuCodeName.Matisse:
-            case CpuCodeName.Vermeer:
-                fn = 0x05;
-                break;
-            case CpuCodeName.Renoir:
-                args[0] = 3;
-                fn = 0x65;
-                break;
-            case CpuCodeName.Picasso:
-            case CpuCodeName.RavenRidge:
-            case CpuCodeName.RavenRidge2:
-                args[0] = 3;
-                fn = 0x3d;
-                break;
-            default:
-                return false;
-        }
-
-        return SendCommand(fn, ref args);
-    }
-
-    private bool SendCommand(uint msg, ref uint[] args)
-    {
-        uint[] cmdArgs = new uint[SMU_REQ_MAX_ARGS];
-        int argsLength = Math.Min(args.Length, cmdArgs.Length);
-
-        for (int i = 0; i < argsLength; ++i)
-            cmdArgs[i] = args[i];
-
-        uint tmp = 0;
-        if (_mutex.WaitOne(5000))
-        {
-            // Step 1: Wait until the RSP register is non-zero.
-
-            tmp = 0;
-            uint retries = SMU_RETRIES_MAX;
-            do
-            {
-                if (!ReadReg(_rspAddr, ref tmp))
+            case CpuCodeName.GraniteRidge:
+                switch (_pmTableVersion)
                 {
-                    _mutex.ReleaseMutex();
-                    return false;
+                    case 0x00620205:
+                    case 0x00621202:
+                        _pmTableSize = 0x994;
+                        break;
+
+                    default:
+                        return;
                 }
-            }
-            while (tmp == 0 && 0 != retries--);
 
-            // Step 1.b: A command is still being processed meaning a new command cannot be issued.
+                break;
 
-            if (retries == 0 && tmp == 0)
-            {
-                _mutex.ReleaseMutex();
-                return false;
-            }
-
-            // Step 2: Write zero (0) to the RSP register
-            WriteReg(_rspAddr, 0);
-
-            // Step 3: Write the argument(s) into the argument register(s)
-            for (int i = 0; i < cmdArgs.Length; ++i)
-                WriteReg(_argsAddr + (uint)(i * 4), cmdArgs[i]);
-
-            // Step 4: Write the message Id into the Message ID register
-            WriteReg(_cmdAddr, msg);
-
-            // Step 5: Wait until the Response register is non-zero.
-            tmp = 0;
-            retries = SMU_RETRIES_MAX;
-            do
-            {
-                if (!ReadReg(_rspAddr, ref tmp))
-                {
-                    _mutex.ReleaseMutex();
-                    return false;
-                }
-            }
-            while (tmp == 0 && retries-- != 0);
-
-            if (retries == 0 && tmp != (uint)Status.OK)
-            {
-                _mutex.ReleaseMutex();
-                return false;
-            }
-
-            // Step 6: If the Response register contains OK, then SMU has finished processing  the message.
-
-            args = new uint[SMU_REQ_MAX_ARGS];
-            for (byte i = 0; i < SMU_REQ_MAX_ARGS; i++)
-            {
-                if (!ReadReg(_argsAddr + (uint)(i * 4), ref args[i]))
-                {
-                    _mutex.ReleaseMutex();
-                    return false;
-                }
-            }
-
-            ReadReg(_rspAddr, ref tmp);
-            _mutex.ReleaseMutex();
+            default:
+                return;
         }
-
-        return tmp == (uint)Status.OK;
-    }
-
-    private static void WriteReg(uint addr, uint data)
-    {
-        if (Mutexes.WaitPciBus(10))
-        {
-            if (Ring0.WritePciConfig(0x00, SMU_PCI_ADDR_REG, addr))
-                Ring0.WritePciConfig(0x00, SMU_PCI_DATA_REG, data);
-
-            Mutexes.ReleasePciBus();
-        }
-    }
-
-    private static bool ReadReg(uint addr, ref uint data)
-    {
-        bool read = false;
-
-        if (Mutexes.WaitPciBus(10))
-        {
-            if (Ring0.WritePciConfig(0x00, SMU_PCI_ADDR_REG, addr))
-                read = Ring0.ReadPciConfig(0x00, SMU_PCI_DATA_REG, out data);
-
-            Mutexes.ReleasePciBus();
-        }
-
-        return read;
     }
 
     public struct SmuSensorType
@@ -735,18 +498,9 @@ internal class RyzenSMU
         public float Scale;
     }
 
-    private enum Status : uint
+    private enum CpuCodeName : long
     {
-        OK = 0x01,
-        CmdRejectedBusy = 0xFC,
-        CmdRejectedPrereq = 0xFD,
-        UnknownCmd = 0xFE,
-        Failed = 0xFF
-    }
-
-    private enum CpuCodeName
-    {
-        Undefined,
+        Undefined = -1,
         Colfax,
         Renoir,
         Picasso,
@@ -763,6 +517,28 @@ internal class RyzenSMU
         Cezanne,
         Milan,
         Dali,
-        Raphael
+        Raphael,
+        GraniteRidge,
+        Naples,
+        FireFlight,
+        Rome,
+        Chagall,
+        Lucienne,
+        Phoenix,
+        Phoenix2,
+        Mendocino,
+        Genoa,
+        StormPeak,
+        DragonRange,
+        Mero,
+        HawkPoint,
+        StrixPoint,
+        StrixHalo,
+        KrackanPoint,
+        KrackanPoint2,
+        Turin,
+        TurinD,
+        Bergamo,
+        ShimadaPeak,
     }
 }

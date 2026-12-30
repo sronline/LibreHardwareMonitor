@@ -83,6 +83,24 @@ public class CpuId
             OpCode.CpuId(CPUID_0 + i, 0, out Data[i, 0], out Data[i, 1], out Data[i, 2], out Data[i, 3]);
         }
 
+        if (Vendor == Vendor.Intel && maxCpuid >= 0x1A)
+        {
+            // Leaf 0x1A, SubLeaf 0, EAX Bits 31:24 = Core Type ID
+            uint coreType = (Data[0x1A, 0] >> 24) & 0xFF;
+
+            CoreType = coreType switch
+            {
+                // 0x40 = Core (P-Core), 0x20 = Atom (E-Core)
+                0x40 => CoreType.Performance,
+                0x20 => CoreType.Efficient,
+                _ => CoreType.Unknown
+            };
+        }
+        else
+        {
+            CoreType = CoreType.Unknown;
+        }
+
         ExtData = new uint[maxCpuidExt + 1, 4];
         for (uint i = 0; i < maxCpuidExt + 1; i++)
         {
@@ -112,13 +130,13 @@ public class CpuId
         nameBuilder.Replace("Quad-Core Processor", string.Empty);
         nameBuilder.Replace("Six-Core Processor", string.Empty);
         nameBuilder.Replace("Eight-Core Processor", string.Empty);
-        nameBuilder.Replace("6-Core Processor", string.Empty);
-        nameBuilder.Replace("8-Core Processor", string.Empty);
-        nameBuilder.Replace("12-Core Processor", string.Empty);
-        nameBuilder.Replace("16-Core Processor", string.Empty);
-        nameBuilder.Replace("24-Core Processor", string.Empty);
-        nameBuilder.Replace("32-Core Processor", string.Empty);
         nameBuilder.Replace("64-Core Processor", string.Empty);
+        nameBuilder.Replace("32-Core Processor", string.Empty);
+        nameBuilder.Replace("24-Core Processor", string.Empty);
+        nameBuilder.Replace("16-Core Processor", string.Empty);
+        nameBuilder.Replace("12-Core Processor", string.Empty);
+        nameBuilder.Replace("8-Core Processor", string.Empty);
+        nameBuilder.Replace("6-Core Processor", string.Empty);
 
         for (int i = 0; i < 10; i++)
             nameBuilder.Replace("  ", " ");
@@ -157,7 +175,7 @@ public class CpuId
                 threadMaskWith = 0;
                 coreMaskWith = NextLog2(corePerPackage);
 
-                if (Family is 0x17 or 0x19)
+                if (Family is 0x17 or 0x19 or 0x1A)
                 {
                     // ApicIdCoreIdSize: APIC ID size.
                     // cores per DIE
@@ -191,6 +209,7 @@ public class CpuId
     public string BrandString { get; } = string.Empty;
 
     public uint CoreId { get; }
+    public CoreType CoreType { get; } = CoreType.Unknown;
 
     public uint[,] Data { get; } = new uint[0, 0];
 

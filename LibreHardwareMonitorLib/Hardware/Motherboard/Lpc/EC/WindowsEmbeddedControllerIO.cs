@@ -1,4 +1,4 @@
-﻿// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 // If a copy of the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 // Copyright (C) LibreHardwareMonitor and Contributors.
 // All Rights Reserved.
@@ -6,6 +6,7 @@
 using System;
 using System.Diagnostics;
 using System.Threading;
+using LibreHardwareMonitor.KernelDriver;
 
 namespace LibreHardwareMonitor.Hardware.Motherboard.Lpc.EC;
 
@@ -22,14 +23,25 @@ public class WindowsEmbeddedControllerIO : IEmbeddedControllerIO
     private const int FailuresBeforeSkip = 20;
     private const int MaxRetries = 5;
 
-    // implementation 
+    // implementation
     private const int WaitSpins = 50;
+
+    private readonly ILpcAcpiEc _lpcAcpiEc;
+    private readonly bool _useBankSwitching;
+
     private bool _disposed;
 
     private int _waitReadFailures;
 
-    public WindowsEmbeddedControllerIO()
+    /// <param name="useBankSwitching">
+    /// <see langword="true" /> for ECs with register banks selected through register 0xFF (ASUS boards).
+    /// <see langword="false" /> for flat ECs: then nothing is ever written to the EC and only registers 0x00-0xFF can be read.
+    /// </param>
+    public WindowsEmbeddedControllerIO(bool useBankSwitching = true)
     {
+        _lpcAcpiEc = HardwareDriver.Instance.CreateLpcAcpiEc();
+        _useBankSwitching = useBankSwitching;
+
         if (!Mutexes.WaitEc(10))
         {
             throw new BusMutexLockingFailedException();
@@ -38,8 +50,23 @@ public class WindowsEmbeddedControllerIO : IEmbeddedControllerIO
 
     public void Read(ushort[] registers, byte[] data)
     {
-        Trace.Assert(registers.Length <= data.Length, 
+        Trace.Assert(registers.Length <= data.Length,
                      "data buffer length has to be greater or equal to the registers array length");
+
+        if (!_useBankSwitching)
+        {
+            for (int i = 0; i < registers.Length; i++)
+            {
+                if (registers[i] > 0xFF)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(registers), "register banks are not supported by this EC");
+                }
+
+                data[i] = ReadByte((byte)registers[i]);
+            }
+
+            return;
+        }
 
         byte bank = 0;
         byte prevBank = SwitchBank(bank);
@@ -57,10 +84,21 @@ public class WindowsEmbeddedControllerIO : IEmbeddedControllerIO
             {
                 bank = SwitchBank(regBank);
             }
+
             data[i] = ReadByte(regIndex);
         }
 
         SwitchBank(prevBank);
+    }
+
+    public void Dispose()
+    {
+        if (!_disposed)
+        {
+            _disposed = true;
+            Mutexes.ReleaseEc();
+            _lpcAcpiEc.Close();
+        }
     }
 
     private byte ReadByte(byte register)
@@ -71,15 +109,6 @@ public class WindowsEmbeddedControllerIO : IEmbeddedControllerIO
     private void WriteByte(byte register, byte value)
     {
         WriteLoop(register, value, WriteByteOp);
-    }
-
-    public void Dispose()
-    {
-        if (!_disposed)
-        {
-            _disposed = true;
-            Mutexes.ReleaseEc();
-        }
     }
 
     private byte SwitchBank(byte bank)
@@ -139,10 +168,31 @@ public class WindowsEmbeddedControllerIO : IEmbeddedControllerIO
             return true;
         }
 
-        if (WaitForStatus(Status.OutputBufferFull, true))
+        // Try OBF with reduced timeout
+        for (int i = 0; i < MaxRetries; i++)
         {
-            _waitReadFailures = 0;
-            return true;
+            byte status = ReadIOPort(Port.Command);
+            if ((status & (byte)Status.OutputBufferFull) != 0)
+            {
+                _waitReadFailures = 0;
+                return true;
+            }
+
+            Thread.Sleep(1);
+        }
+
+        // ASUS workaround: Wait for IBF to clear instead of OBF
+        // Testing on Z170 Pro Gaming shows IBF clears in 1-3ms when data is ready
+        for (int i = 0; i < WaitSpins; i++)
+        {
+            byte status = ReadIOPort(Port.Command);
+            if ((status & (byte)Status.InputBufferFull) == 0)
+            {
+                _waitReadFailures = 0;
+                return true;
+            }
+
+            Thread.Sleep(1);
         }
 
         _waitReadFailures++;
@@ -156,52 +206,13 @@ public class WindowsEmbeddedControllerIO : IEmbeddedControllerIO
 
     private byte ReadIOPort(Port port)
     {
-        return Ring0.ReadIoPort((uint)port);
+        return _lpcAcpiEc.ReadPort((byte)port);
     }
 
     private void WriteIOPort(Port port, byte datum)
     {
-        Ring0.WriteIoPort((uint)port, datum);
+        _lpcAcpiEc.WritePort((byte)port, datum);
     }
-
-    public class BusMutexLockingFailedException : EmbeddedController.IOException
-    {
-        public BusMutexLockingFailedException()
-            : base("could not lock ISA bus mutex")
-        { }
-    }
-
-    private delegate bool ReadOp<TParam>(byte register, out TParam p);
-
-    private delegate bool WriteOp<in TParam>(byte register, TParam p);
-
-    // see the ACPI specification chapter 12
-    private enum Port : byte
-    {
-        Command = 0x66,
-        Data = 0x62
-    }
-
-    private enum Command : byte
-    {
-        Read = 0x80, // RD_EC
-        Write = 0x81, // WR_EC
-        BurstEnable = 0x82, // BE_EC
-        BurstDisable = 0x83, // BD_EC
-        Query = 0x84 // QR_EC
-    }
-
-    private enum Status : byte
-    {
-        OutputBufferFull = 0x01, // EC_OBF
-        InputBufferFull = 0x02, // EC_IBF
-        Command = 0x08, // CMD
-        BurstMode = 0x10, // BURST
-        SciEventPending = 0x20, // SCI_EVT
-        SmiEventPending = 0x40 // SMI_EVT
-    }
-
-    #region Read/Write ops
 
     protected bool ReadByteOp(byte register, out byte value)
     {
@@ -244,5 +255,39 @@ public class WindowsEmbeddedControllerIO : IEmbeddedControllerIO
         return false;
     }
 
-    #endregion
+    public class BusMutexLockingFailedException : EmbeddedController.IOException
+    {
+        public BusMutexLockingFailedException() : base("could not lock ISA bus mutex")
+        { }
+    }
+
+    private delegate bool ReadOp<TParam>(byte register, out TParam p);
+
+    private delegate bool WriteOp<in TParam>(byte register, TParam p);
+
+    // see the ACPI specification chapter 12
+    private enum Port : byte
+    {
+        Command = 0x66,
+        Data = 0x62
+    }
+
+    private enum Command : byte
+    {
+        Read = 0x80, // RD_EC
+        Write = 0x81, // WR_EC
+        BurstEnable = 0x82, // BE_EC
+        BurstDisable = 0x83, // BD_EC
+        Query = 0x84 // QR_EC
+    }
+
+    private enum Status : byte
+    {
+        OutputBufferFull = 0x01, // EC_OBF
+        InputBufferFull = 0x02, // EC_IBF
+        Command = 0x08, // CMD
+        BurstMode = 0x10, // BURST
+        SciEventPending = 0x20, // SCI_EVT
+        SmiEventPending = 0x40 // SMI_EVT
+    }
 }

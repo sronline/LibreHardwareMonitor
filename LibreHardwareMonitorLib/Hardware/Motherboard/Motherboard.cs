@@ -94,11 +94,13 @@ public class Motherboard : IHardware
         SubHardware = subHardwareList.ToArray();
     }
 
+#pragma warning disable 67
     /// <inheritdoc />
     public event SensorEventHandler SensorAdded;
 
     /// <inheritdoc />
     public event SensorEventHandler SensorRemoved;
+#pragma warning restore 67
 
     /// <inheritdoc />
     public HardwareType HardwareType => HardwareType.Motherboard;
@@ -124,9 +126,18 @@ public class Motherboard : IHardware
         get { return _customName; }
         set
         {
-            _customName = !string.IsNullOrEmpty(value) ? value : _name;
+            string identifier = new Identifier(Identifier, "name").ToString();
 
-            _settings.SetValue(new Identifier(Identifier, "name").ToString(), _customName);
+            if (!string.IsNullOrEmpty(value))
+            {
+                _customName = value;
+                _settings.SetValue(identifier, value);
+            }
+            else
+            {
+                _customName = _name;
+                _settings.Remove(identifier);
+            }
         }
     }
 
@@ -196,11 +207,13 @@ public class Motherboard : IHardware
     /// </summary>
     public void Close()
     {
-        _lmSensors?.Close();
         foreach (IHardware iHardware in SubHardware)
         {
             if (iHardware is Hardware hardware)
                 hardware.Close();
         }
+
+        _lmSensors?.Close();
+        _lpcIO?.Close();
     }
 }

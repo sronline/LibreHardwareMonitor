@@ -8,6 +8,7 @@ using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
+using LibreHardwareMonitor.KernelDriver;
 
 namespace LibreHardwareMonitor.Hardware.Cpu;
 
@@ -22,6 +23,8 @@ internal sealed class IntelCpu : GenericCpu
     private readonly Sensor _coreVoltage;
     private readonly Sensor[] _distToTjMaxTemperatures;
 
+    private readonly string[] _coreNames;
+
     private readonly uint[] _energyStatusMsrs = { MSR_PKG_ENERGY_STATUS, MSR_PP0_ENERGY_STATUS, MSR_PP1_ENERGY_STATUS, MSR_DRAM_ENERGY_STATUS, MSR_PLATFORM_ENERGY_STATUS };
     private readonly uint[] _lastEnergyConsumed;
     private readonly DateTime[] _lastEnergyTime;
@@ -31,8 +34,17 @@ internal sealed class IntelCpu : GenericCpu
     private readonly Sensor[] _powerSensors;
     private readonly double _timeStampCounterMultiplier;
 
+    private readonly IIntelMsr _intelMsr;
+
+    internal GroupAffinity PackageAffinity => _cpuId[0][0].Affinity;
+
     public IntelCpu(int processorIndex, CpuId[][] cpuId, ISettings settings) : base(processorIndex, cpuId, settings)
     {
+        if (Software.OperatingSystem.IsUnix)
+            return;
+
+        _intelMsr = HardwareDriver.Instance.CreateIntelMsr();
+
         uint eax;
 
         // set tjMax
@@ -222,6 +234,33 @@ internal sealed class IntelCpu : GenericCpu
                             tjMax = GetTjMaxFromMsr();
                             break;
 
+                        case 0xB5: // Intel Core Ultra 5/7 200 Series ArrowLake-U
+                        case 0xC5: // Intel Core Ultra 9 200 Series ArrowLake
+                        case 0xC6: // Intel Core Ultra 7 200 Series ArrowLake
+                            _microArchitecture = MicroArchitecture.ArrowLake;
+                            tjMax = GetTjMaxFromMsr();
+                            break;
+
+                        case 0xBD: // Intel Core Ultra 5/7 200 Series LunarLake
+                            _microArchitecture = MicroArchitecture.LunarLake;
+                            tjMax = GetTjMaxFromMsr();
+                            break;
+
+                        case 0x8F: // Intel Xeon W5-3435X // SapphireRapids
+                            _microArchitecture = MicroArchitecture.SapphireRapids;
+                            tjMax = GetTjMaxFromMsr();
+                            break;
+
+                        case 0x96: // Intel Celeron ElkhartLake
+                            _microArchitecture = MicroArchitecture.ElkhartLake;
+                            tjMax = GetTjMaxFromMsr();
+                            break;
+
+                        case 0xCC: // Intel Panther Lake.
+                            _microArchitecture = MicroArchitecture.PantherLake;
+                            tjMax = GetTjMaxFromMsr();
+                            break;
+
                         default:
                             _microArchitecture = MicroArchitecture.Unknown;
                             tjMax = Floats(100);
@@ -262,12 +301,13 @@ internal sealed class IntelCpu : GenericCpu
             case MicroArchitecture.Atom:
             case MicroArchitecture.Core:
             case MicroArchitecture.NetBurst:
-                if (Ring0.ReadMsr(IA32_PERF_STATUS, out uint _, out uint edx))
+                if (_intelMsr.ReadMsr(IA32_PERF_STATUS, out uint _, out uint edx, PackageAffinity))
                     _timeStampCounterMultiplier = ((edx >> 8) & 0x1f) + (0.5 * ((edx >> 14) & 1));
 
                 break;
             case MicroArchitecture.Airmont:
             case MicroArchitecture.AlderLake:
+            case MicroArchitecture.ArrowLake:
             case MicroArchitecture.Broadwell:
             case MicroArchitecture.CannonLake:
             case MicroArchitecture.CometLake:
@@ -278,16 +318,20 @@ internal sealed class IntelCpu : GenericCpu
             case MicroArchitecture.IvyBridge:
             case MicroArchitecture.JasperLake:
             case MicroArchitecture.KabyLake:
+            case MicroArchitecture.LunarLake:
             case MicroArchitecture.Nehalem:
             case MicroArchitecture.MeteorLake:
+            case MicroArchitecture.PantherLake:
             case MicroArchitecture.RaptorLake:
             case MicroArchitecture.RocketLake:
             case MicroArchitecture.SandyBridge:
             case MicroArchitecture.Silvermont:
             case MicroArchitecture.Skylake:
             case MicroArchitecture.TigerLake:
+            case MicroArchitecture.SapphireRapids:
+            case MicroArchitecture.ElkhartLake:
             case MicroArchitecture.Tremont:
-                if (Ring0.ReadMsr(MSR_PLATFORM_INFO, out eax, out uint _))
+                if (_intelMsr.ReadMsr(MSR_PLATFORM_INFO, out eax, out uint _, PackageAffinity))
                     _timeStampCounterMultiplier = (eax >> 8) & 0xff;
 
                 break;
@@ -296,7 +340,49 @@ internal sealed class IntelCpu : GenericCpu
                 break;
         }
 
+        // Initialize core names
+        _coreNames = new string[_coreCount];
+        int pCoreIndex = 1;
+        int eCoreIndex = 1;
+
+        for (int i = 0; i < _coreCount; i++)
+        {
+            if (_cpuId.Length > i && _cpuId[i].Length > 0)
+            {
+                CoreType coreType = _cpuId[i][0].CoreType;
+
+                _coreNames[i] = coreType switch
+                {
+                    CoreType.Performance => $"P-Core #{pCoreIndex++}",
+                    CoreType.Efficient => $"E-Core #{eCoreIndex++}",
+                    _ => CoreString(i)
+                };
+            }
+            else
+            {
+                _coreNames[i] = CoreString(i);
+            }
+        }
+
         int coreSensorId = 0;
+
+        //core temp avg and max value
+        //is only available when the cpu has more than 1 core
+        if (cpuId[0][0].Data.GetLength(0) > 6 && (cpuId[0][0].Data[6, 0] & 0x40) != 0 && _microArchitecture != MicroArchitecture.Unknown && _coreCount > 1)
+        {
+            _coreMax = new Sensor("Core Max", coreSensorId, SensorType.Temperature, this, settings);
+            ActivateSensor(_coreMax);
+            coreSensorId++;
+
+            _coreAvg = new Sensor("Core Average", coreSensorId, SensorType.Temperature, this, settings);
+            ActivateSensor(_coreAvg);
+            coreSensorId++;
+        }
+        else
+        {
+            _coreMax = null;
+            _coreAvg = null;
+        }
 
         // check if processor supports a digital thermal sensor at core level
         if (cpuId[0][0].Data.GetLength(0) > 6 && (cpuId[0][0].Data[6, 0] & 1) != 0 && _microArchitecture != MicroArchitecture.Unknown)
@@ -304,23 +390,24 @@ internal sealed class IntelCpu : GenericCpu
             _coreTemperatures = new Sensor[_coreCount];
             for (int i = 0; i < _coreTemperatures.Length; i++)
             {
-                _coreTemperatures[i] = new Sensor(CoreString(i),
-                                                  coreSensorId,
-                                                  SensorType.Temperature,
-                                                  this,
-                                                  new[]
-                                                  {
-                                                      new ParameterDescription("TjMax [°C]", "TjMax temperature of the core sensor.\n" + "Temperature = TjMax - TSlope * Value.", tjMax[i]),
-                                                      new ParameterDescription("TSlope [°C]", "Temperature slope of the digital thermal sensor.\n" + "Temperature = TjMax - TSlope * Value.", 1)
-                                                  },
-                                                  settings);
+                _coreTemperatures[i] = new Sensor(_coreNames[i],
+                    coreSensorId,
+                    SensorType.Temperature,
+                    this,
+                    [
+                        new ParameterDescription("TjMax [°C]", "TjMax temperature of the core sensor.\n" + "Temperature = TjMax - TSlope * Value.", tjMax[i]),
+                        new ParameterDescription("TSlope [°C]", "Temperature slope of the digital thermal sensor.\n" + "Temperature = TjMax - TSlope * Value.", 1)
+                    ],
+                    settings);
 
                 ActivateSensor(_coreTemperatures[i]);
                 coreSensorId++;
             }
         }
         else
-            _coreTemperatures = Array.Empty<Sensor>();
+        {
+            _coreTemperatures = [];
+        }
 
         // check if processor supports a digital thermal sensor at package level
         if (cpuId[0][0].Data.GetLength(0) > 6 && (cpuId[0][0].Data[6, 0] & 0x40) != 0 && _microArchitecture != MicroArchitecture.Unknown)
@@ -329,11 +416,10 @@ internal sealed class IntelCpu : GenericCpu
                                              coreSensorId,
                                              SensorType.Temperature,
                                              this,
-                                             new[]
-                                             {
+                                             [
                                                  new ParameterDescription("TjMax [°C]", "TjMax temperature of the package sensor.\n" + "Temperature = TjMax - TSlope * Value.", tjMax[0]),
                                                  new ParameterDescription("TSlope [°C]", "Temperature slope of the digital thermal sensor.\n" + "Temperature = TjMax - TSlope * Value.", 1)
-                                             },
+                                             ],
                                              settings);
 
             ActivateSensor(_packageTemperature);
@@ -346,42 +432,28 @@ internal sealed class IntelCpu : GenericCpu
             _distToTjMaxTemperatures = new Sensor[_coreCount];
             for (int i = 0; i < _distToTjMaxTemperatures.Length; i++)
             {
-                _distToTjMaxTemperatures[i] = new Sensor(CoreString(i) + " Distance to TjMax", coreSensorId, SensorType.Temperature, this, settings);
+                _distToTjMaxTemperatures[i] = new Sensor(_coreNames[i] + " Distance to TjMax", coreSensorId, SensorType.Temperature, this, settings);
                 ActivateSensor(_distToTjMaxTemperatures[i]);
                 coreSensorId++;
             }
         }
         else
-            _distToTjMaxTemperatures = Array.Empty<Sensor>();
-
-        //core temp avg and max value
-        //is only available when the cpu has more than 1 core
-        if (cpuId[0][0].Data.GetLength(0) > 6 && (cpuId[0][0].Data[6, 0] & 0x40) != 0 && _microArchitecture != MicroArchitecture.Unknown && _coreCount > 1)
         {
-            _coreMax = new Sensor("Core Max", coreSensorId, SensorType.Temperature, this, settings);
-            ActivateSensor(_coreMax);
-            coreSensorId++;
-
-            _coreAvg = new Sensor("Core Average", coreSensorId, SensorType.Temperature, this, settings);
-            ActivateSensor(_coreAvg);
-        }
-        else
-        {
-            _coreMax = null;
-            _coreAvg = null;
+            _distToTjMaxTemperatures = [];
         }
 
         _busClock = new Sensor("Bus Speed", 0, SensorType.Clock, this, settings);
         _coreClocks = new Sensor[_coreCount];
         for (int i = 0; i < _coreClocks.Length; i++)
         {
-            _coreClocks[i] = new Sensor(CoreString(i), i + 1, SensorType.Clock, this, settings);
+            _coreClocks[i] = new Sensor(_coreNames[i], i + 1, SensorType.Clock, this, settings);
             if (HasTimeStampCounter && _microArchitecture != MicroArchitecture.Unknown)
                 ActivateSensor(_coreClocks[i]);
         }
 
         if (_microArchitecture is MicroArchitecture.Airmont or
             MicroArchitecture.AlderLake or
+            MicroArchitecture.ArrowLake or
             MicroArchitecture.Broadwell or
             MicroArchitecture.CannonLake or
             MicroArchitecture.CometLake or
@@ -392,20 +464,24 @@ internal sealed class IntelCpu : GenericCpu
             MicroArchitecture.IvyBridge or
             MicroArchitecture.JasperLake or
             MicroArchitecture.KabyLake or
+            MicroArchitecture.LunarLake or
             MicroArchitecture.MeteorLake or
+            MicroArchitecture.PantherLake or
             MicroArchitecture.RaptorLake or
             MicroArchitecture.RocketLake or
             MicroArchitecture.SandyBridge or
             MicroArchitecture.Silvermont or
             MicroArchitecture.Skylake or
             MicroArchitecture.TigerLake or
+            MicroArchitecture.SapphireRapids or
+            MicroArchitecture.ElkhartLake or
             MicroArchitecture.Tremont)
         {
             _powerSensors = new Sensor[_energyStatusMsrs.Length];
             _lastEnergyTime = new DateTime[_energyStatusMsrs.Length];
             _lastEnergyConsumed = new uint[_energyStatusMsrs.Length];
 
-            if (Ring0.ReadMsr(MSR_RAPL_POWER_UNIT, out eax, out uint _))
+            if (_intelMsr.ReadMsr(MSR_RAPL_POWER_UNIT, out eax, out uint _, PackageAffinity))
             {
                 EnergyUnitsMultiplier = _microArchitecture switch
                 {
@@ -416,11 +492,11 @@ internal sealed class IntelCpu : GenericCpu
 
             if (EnergyUnitsMultiplier != 0)
             {
-                string[] powerSensorLabels = { "CPU Package", "CPU Cores", "CPU Graphics", "CPU Memory", "CPU Platform" };
+                string[] powerSensorLabels = ["CPU Package", "CPU Cores", "CPU Graphics", "CPU Memory", "CPU Platform"];
 
                 for (int i = 0; i < _energyStatusMsrs.Length; i++)
                 {
-                    if (!Ring0.ReadMsr(_energyStatusMsrs[i], out eax, out uint _))
+                    if (!_intelMsr.ReadMsr(_energyStatusMsrs[i], out eax, out uint _, PackageAffinity))
                         continue;
 
                     // Don't show the "GPU Graphics" sensor on windows, it will show up under the GPU instead.
@@ -440,7 +516,7 @@ internal sealed class IntelCpu : GenericCpu
             }
         }
 
-        if (Ring0.ReadMsr(IA32_PERF_STATUS, out eax, out uint _) && ((eax >> 32) & 0xFFFF) > 0)
+        if (_intelMsr.ReadMsr(IA32_PERF_STATUS, out eax, out uint _, PackageAffinity) && ((eax >> 32) & 0xFFFF) > 0)
         {
             _coreVoltage = new Sensor("CPU Core", 0, SensorType.Voltage, this, settings);
             ActivateSensor(_coreVoltage);
@@ -449,7 +525,7 @@ internal sealed class IntelCpu : GenericCpu
         _coreVIDs = new Sensor[_coreCount];
         for (int i = 0; i < _coreVIDs.Length; i++)
         {
-            _coreVIDs[i] = new Sensor(CoreString(i), i + 1, SensorType.Voltage, this, settings);
+            _coreVIDs[i] = new Sensor(_coreNames[i], i + 1, SensorType.Voltage, this, settings);
             ActivateSensor(_coreVIDs[i]);
         }
 
@@ -472,31 +548,13 @@ internal sealed class IntelCpu : GenericCpu
         float[] result = new float[_coreCount];
         for (int i = 0; i < _coreCount; i++)
         {
-            if (Ring0.ReadMsr(IA32_TEMPERATURE_TARGET, out uint eax, out uint _, _cpuId[i][0].Affinity))
+            if (_intelMsr.ReadMsr(IA32_TEMPERATURE_TARGET, out uint eax, out uint _, _cpuId[i][0].Affinity))
                 result[i] = (eax >> 16) & 0xFF;
             else
                 result[i] = 100;
         }
 
         return result;
-    }
-
-    protected override uint[] GetMsrs()
-    {
-        return new[]
-        {
-            MSR_PLATFORM_INFO,
-            IA32_PERF_STATUS,
-            IA32_THERM_STATUS_MSR,
-            IA32_TEMPERATURE_TARGET,
-            IA32_PACKAGE_THERM_STATUS,
-            MSR_RAPL_POWER_UNIT,
-            MSR_PKG_ENERGY_STATUS,
-            MSR_DRAM_ENERGY_STATUS,
-            MSR_PP0_ENERGY_STATUS,
-            MSR_PP1_ENERGY_STATUS,
-            MSR_PLATFORM_ENERGY_STATUS,
-        };
     }
 
     public override string GetReport()
@@ -511,18 +569,26 @@ internal sealed class IntelCpu : GenericCpu
         return r.ToString();
     }
 
+    /// <inheritdoc />
+    public override void Close()
+    {
+        base.Close();
+        _intelMsr.Close();
+    }
+
     public override void Update()
     {
         base.Update();
 
         float coreMax = float.MinValue;
         float coreAvg = 0;
+        int validCoreCount = 0;
         uint eax;
 
-        for (int i = 0; i < _coreTemperatures.Length; i++)
+        for (int i = 0; i < _coreTemperatures?.Length; i++)
         {
             // if reading is valid
-            if (Ring0.ReadMsr(IA32_THERM_STATUS_MSR, out eax, out _, _cpuId[i][0].Affinity) && (eax & 0x80000000) != 0)
+            if (_intelMsr.ReadMsr(IA32_THERM_STATUS_MSR, out eax, out _, _cpuId[i][0].Affinity) && (eax & 0x80000000) != 0)
             {
                 // get the dist from tjMax from bits 22:16
                 float deltaT = (eax & 0x007F0000) >> 16;
@@ -535,6 +601,7 @@ internal sealed class IntelCpu : GenericCpu
                     coreMax = (float)_coreTemperatures[i].Value;
 
                 _distToTjMaxTemperatures[i].Value = deltaT;
+                validCoreCount++;
             }
             else
             {
@@ -547,14 +614,14 @@ internal sealed class IntelCpu : GenericCpu
         if (_coreMax != null && coreMax != float.MinValue)
         {
             _coreMax.Value = coreMax;
-            coreAvg /= _coreTemperatures.Length;
+            coreAvg /= validCoreCount;
             _coreAvg.Value = coreAvg;
         }
 
         if (_packageTemperature != null)
         {
             // if reading is valid
-            if (Ring0.ReadMsr(IA32_PACKAGE_THERM_STATUS, out eax, out _, _cpuId[0][0].Affinity) && (eax & 0x80000000) != 0)
+            if (_intelMsr.ReadMsr(IA32_PACKAGE_THERM_STATUS, out eax, out _, PackageAffinity) && (eax & 0x80000000) != 0)
             {
                 // get the dist from tjMax from bits 22:16
                 float deltaT = (eax & 0x007F0000) >> 16;
@@ -574,7 +641,7 @@ internal sealed class IntelCpu : GenericCpu
             for (int i = 0; i < _coreClocks.Length; i++)
             {
                 System.Threading.Thread.Sleep(1);
-                if (Ring0.ReadMsr(IA32_PERF_STATUS, out eax, out _, _cpuId[i][0].Affinity))
+                if (_intelMsr.ReadMsr(IA32_PERF_STATUS, out eax, out _, _cpuId[i][0].Affinity))
                 {
                     newBusClock = TimeStampCounterFrequency / _timeStampCounterMultiplier;
                     switch (_microArchitecture)
@@ -584,6 +651,7 @@ internal sealed class IntelCpu : GenericCpu
                             break;
                         case MicroArchitecture.Airmont:
                         case MicroArchitecture.AlderLake:
+                        case MicroArchitecture.ArrowLake:
                         case MicroArchitecture.Broadwell:
                         case MicroArchitecture.CannonLake:
                         case MicroArchitecture.CometLake:
@@ -594,13 +662,17 @@ internal sealed class IntelCpu : GenericCpu
                         case MicroArchitecture.IvyBridge:
                         case MicroArchitecture.JasperLake:
                         case MicroArchitecture.KabyLake:
+                        case MicroArchitecture.LunarLake:
                         case MicroArchitecture.MeteorLake:
+                        case MicroArchitecture.PantherLake:
                         case MicroArchitecture.RaptorLake:
                         case MicroArchitecture.RocketLake:
                         case MicroArchitecture.SandyBridge:
                         case MicroArchitecture.Silvermont:
                         case MicroArchitecture.Skylake:
                         case MicroArchitecture.TigerLake:
+                        case MicroArchitecture.SapphireRapids:
+                        case MicroArchitecture.ElkhartLake:
                         case MicroArchitecture.Tremont:
                             _coreClocks[i].Value = (float)(((eax >> 8) & 0xff) * newBusClock);
                             break;
@@ -630,7 +702,7 @@ internal sealed class IntelCpu : GenericCpu
                 if (sensor == null)
                     continue;
 
-                if (!Ring0.ReadMsr(_energyStatusMsrs[sensor.Index], out eax, out _))
+                if (!_intelMsr.ReadMsr(_energyStatusMsrs[sensor.Index], out eax, out _, PackageAffinity))
                     continue;
 
                 DateTime time = DateTime.UtcNow;
@@ -645,17 +717,40 @@ internal sealed class IntelCpu : GenericCpu
             }
         }
 
-        if (_coreVoltage != null && Ring0.ReadMsr(IA32_PERF_STATUS, out _, out uint edx))
+        if (_coreVoltage != null && _intelMsr.ReadMsr(IA32_PERF_STATUS, out eax, out uint edx, PackageAffinity))
         {
-            _coreVoltage.Value = ((edx >> 32) & 0xFFFF) / (float)(1 << 13);
+            uint vidBits = edx & 0xFFFF;
+            if (vidBits == 0)
+                vidBits = edx & 0xFFFF;
+
+            if (vidBits > 0)
+            {
+                _coreVoltage.Value = vidBits / 8192.0f;
+            }
+            else
+            {
+                _coreVoltage.Value = 0;
+            }
         }
 
-        for (int i = 0; i < _coreVIDs.Length; i++)
+        for (int i = 0; i < _coreVIDs?.Length; i++)
         {
-            if (Ring0.ReadMsr(IA32_PERF_STATUS, out _, out edx, _cpuId[i][0].Affinity) && ((edx >> 32) & 0xFFFF) > 0)
+
+            if (_intelMsr.ReadMsr(IA32_PERF_STATUS, out eax, out edx, _cpuId[i][0].Affinity))
             {
-                _coreVIDs[i].Value = ((edx >> 32) & 0xFFFF) / (float)(1 << 13);
-                ActivateSensor(_coreVIDs[i]);
+                uint vidBitsLoop = edx & 0xFFFF;
+                if (vidBitsLoop == 0)
+                    vidBitsLoop = eax & 0xFFFF;
+
+                if (vidBitsLoop > 0)
+                {
+                    _coreVIDs[i].Value = vidBitsLoop / 8192.0f;
+                    ActivateSensor(_coreVIDs[i]);
+                }
+                else
+                {
+                    DeactivateSensor(_coreVIDs[i]);
+                }
             }
             else
             {
@@ -682,9 +777,11 @@ internal sealed class IntelCpu : GenericCpu
         IvyBridge,
         JasperLake,
         KabyLake,
+        LunarLake,
         Nehalem,
         NetBurst,
         MeteorLake,
+        PantherLake,
         RocketLake,
         SandyBridge,
         Silvermont,
@@ -692,6 +789,8 @@ internal sealed class IntelCpu : GenericCpu
         TigerLake,
         Tremont,
         RaptorLake,
+        SapphireRapids,
+        ElkhartLake,
         Unknown
     }
 

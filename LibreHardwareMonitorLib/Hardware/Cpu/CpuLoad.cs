@@ -9,20 +9,23 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using Windows.Wdk;
+using Windows.Wdk.System.SystemInformation;
+using Windows.Win32.Foundation;
+using Windows.Win32.System.WindowsProgramming;
 
 namespace LibreHardwareMonitor.Hardware.Cpu;
 
 internal class CpuLoad
 {
-    private readonly float[] _threadLoads;
-
+    private readonly double[] _threadLoads;
     private long[] _idleTimes;
-    private float _totalLoad;
+    private double _totalLoad;
     private long[] _totalTimes;
 
     public CpuLoad(CpuId[][] cpuid)
     {
-        _threadLoads = new float[cpuid.Sum(x => x.Length)];
+        _threadLoads = new double[cpuid.Sum(x => x.Length)];
         _totalLoad = 0;
 
         try
@@ -46,35 +49,54 @@ internal class CpuLoad
         return !Software.OperatingSystem.IsUnix ? GetWindowsTimes(out idle, out total) : GetUnixTimes(out idle, out total);
     }
 
-    private static bool GetWindowsTimes(out long[] idle, out long[] total)
+    private static unsafe bool GetWindowsTimes(out long[] idle, out long[] total)
     {
         idle = null;
         total = null;
 
-        //Query processor idle information
-        Interop.NtDll.SYSTEM_PROCESSOR_IDLE_INFORMATION[] idleInformation = new Interop.NtDll.SYSTEM_PROCESSOR_IDLE_INFORMATION[64];
-        int idleSize = Marshal.SizeOf(typeof(Interop.NtDll.SYSTEM_PROCESSOR_IDLE_INFORMATION));
-        if (Interop.NtDll.NtQuerySystemInformation(Interop.NtDll.SYSTEM_INFORMATION_CLASS.SystemProcessorIdleInformation, idleInformation, idleInformation.Length * idleSize, out int idleReturn) != 0)
-            return false;
+        int size = sizeof(SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION) * 64;
+        uint returnSize = 0;
+        IntPtr handle = Marshal.AllocHGlobal(size);
+        SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[] perfInformation;
 
-        //Query processor performance information
-        Interop.NtDll.SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[] perfInformation = new Interop.NtDll.SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[64];
-        int perfSize = Marshal.SizeOf(typeof(Interop.NtDll.SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION));
-        if (Interop.NtDll.NtQuerySystemInformation(Interop.NtDll.SYSTEM_INFORMATION_CLASS.SystemProcessorPerformanceInformation,
-                                                   perfInformation,
-                                                   perfInformation.Length * perfSize,
-                                                   out int perfReturn) != 0)
+        while (true)
         {
-            return false;
+            //Query processor performance information
+            NTSTATUS status = PInvoke.NtQuerySystemInformation(SYSTEM_INFORMATION_CLASS.SystemProcessorPerformanceInformation, (void*)handle, (uint)size, &returnSize);
+            if (status == NTSTATUS.STATUS_INFO_LENGTH_MISMATCH)
+            {
+                size = (int)returnSize;
+                handle = Marshal.ReAllocHGlobal(handle, new IntPtr(size));
+            }
+            else
+            {
+                if (status != NTSTATUS.STATUS_SUCCESS)
+                {
+                    Marshal.FreeHGlobal(handle);
+                    return false;
+                }
+
+                SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION* perfInformationPtr = (SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION*)handle;
+
+                int perfItemsCount = (int)(returnSize / sizeof(SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION));
+                perfInformation = new SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION[perfItemsCount];
+                for (int i = 0; i < perfItemsCount; i++)
+                {
+                    perfInformation[i] = perfInformationPtr[i];
+                }
+
+                Marshal.FreeHGlobal(handle);
+                break;
+            }
         }
 
-        idle = new long[idleReturn / idleSize];
-        for (int i = 0; i < idle.Length; i++)
-            idle[i] = idleInformation[i].IdleTime;
-
-        total = new long[perfReturn / perfSize];
+        idle = new long[perfInformation.Length];
+        total = new long[perfInformation.Length];
         for (int i = 0; i < total.Length; i++)
+        {
+            idle[i] = perfInformation[i].IdleTime;
             total[i] = perfInformation[i].KernelTime + perfInformation[i].UserTime;
+        }
 
         return true;
     }
@@ -84,8 +106,8 @@ internal class CpuLoad
         idle = null;
         total = null;
 
-        List<long> idleList = new();
-        List<long> totalList = new();
+        List<long> idleList = [];
+        List<long> totalList = [];
 
         if (!File.Exists("/proc/stat"))
             return false;
@@ -98,7 +120,7 @@ internal class CpuLoad
         // 0=cpu 1=user  2=nice 3=system 4=idle   5=iowait 6=irq 7=softirq 8=steal 9=guest 10=guest_nice
         foreach (string cpuInfo in cpuInfos.Where(s => s.StartsWith("cpu") && s.Length > 3 && s[3] != ' '))
         {
-            string[] overall = cpuInfo.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            string[] overall = cpuInfo.Split([' '], StringSplitOptions.RemoveEmptyEntries);
 
             try
             {
@@ -132,12 +154,12 @@ internal class CpuLoad
         return true;
     }
 
-    public float GetTotalLoad()
+    public double GetTotalLoad()
     {
         return _totalLoad;
     }
 
-    public float GetThreadLoad(int thread)
+    public double GetThreadLoad(int thread)
     {
         return _threadLoads[thread];
     }
@@ -157,27 +179,32 @@ internal class CpuLoad
         if (newIdleTimes == null)
             return;
 
-        float total = 0;
+        double total = 0;
         int count = 0;
         for (int i = 0; i < _threadLoads.Length && i < _idleTimes.Length && i < newIdleTimes.Length; i++)
         {
-            float idle = (newIdleTimes[i] - _idleTimes[i]) / (float)(newTotalTimes[i] - _totalTimes[i]);
-            _threadLoads[i] = 100f * (1.0f - Math.Min(idle, 1.0f));
+            double idle = (newIdleTimes[i] - _idleTimes[i]) / (double)(newTotalTimes[i] - _totalTimes[i]);
+            idle = idle < 0.0 ? 0.0 : idle;
+            idle = idle > 1.0 ? 1.0 : idle;
+
+            double load = 100.0 * (1.0 - Math.Min(idle, 1.0));
+            _threadLoads[i] = Math.Round(load, 2);
             total += idle;
             count++;
         }
 
         if (count > 0)
         {
-            total = 1.0f - (total / count);
-            total = total < 0 ? 0 : total;
+            total = 1.0 - (total / count);
+            total = total < 0.0 ? 0.0 : total;
+            total = total > 1.0 ? 1.0 : total;
         }
         else
         {
             total = 0;
         }
 
-        _totalLoad = total * 100;
+        _totalLoad = Math.Round(total * 100.0, 2);
         _totalTimes = newTotalTimes;
         _idleTimes = newIdleTimes;
     }

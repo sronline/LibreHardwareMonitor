@@ -19,9 +19,11 @@ public enum HardwareType
     GpuAmd,
     GpuIntel,
     Storage,
+    StorageSpaces,
     Network,
     Cooler,
     EmbeddedController,
     Psu,
-    Battery
+    Battery,
+    PowerMonitor,
 }

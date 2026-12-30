@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using Windows.Win32.System.SystemInformation;
 using LibreHardwareMonitor.Interop;
 
 // ReSharper disable CommentTypo
@@ -648,15 +649,9 @@ public class BiosInformation : InformationBase
             int.TryParse(parts[1], out int day) &&
             int.TryParse(parts[2], out int year))
         {
-            if (day > 31)
-            {
-                (year, day) = (day, year);
-            }
-
-            if (month > 12)
-            {
-                (month, day) = (day, month);
-            }
+            // Check if the SMBIOS specification is followed.
+            if (month > 12 || day > 31)
+                return null;
 
             return new DateTime(year < 100 ? 1900 + year : year, month, day);
         }
@@ -1194,10 +1189,10 @@ public class SMBios
             List<CacheInformation> processorCacheList = new();
             List<ProcessorInformation> processorInformationList = new();
 
-            string[] tables = FirmwareTable.EnumerateTables(Kernel32.Provider.RSMB);
+            string[] tables = FirmwareTable.EnumerateTables(FIRMWARE_TABLE_PROVIDER.RSMB);
             if (tables is { Length: > 0 })
             {
-                _raw = FirmwareTable.GetTable(Kernel32.Provider.RSMB, tables[0]);
+                _raw = FirmwareTable.GetTable(FIRMWARE_TABLE_PROVIDER.RSMB, tables[0]);
                 if (_raw == null || _raw.Length == 0)
                     return;
 
@@ -1324,11 +1319,11 @@ public class SMBios
                 return reader.ReadLine();
             }
 
-            return null;
+            return string.Empty;
         }
         catch
         {
-            return null;
+            return string.Empty;
         }
     }
 
@@ -1449,7 +1444,7 @@ public class SMBios
                 r.AppendLine(processor.Version);
                 r.Append("Processor Serial: ");
                 r.AppendLine(processor.Serial);
-                r.Append("Processor Socket Destignation: ");
+                r.Append("Processor Socket Designation: ");
                 r.AppendLine(processor.SocketDesignation);
                 r.Append("Processor Socket: ");
                 r.AppendLine(processor.Socket.ToString());

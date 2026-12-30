@@ -6,6 +6,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using Windows.Win32;
 
 // ReSharper disable InconsistentNaming
 
@@ -180,11 +181,11 @@ internal static class AtiAdlxx
 
     public static bool ADL_Method_Exists(string ADL_Method)
     {
-        IntPtr module = Kernel32.LoadLibrary(DllName);
-        if (module != IntPtr.Zero)
+        FreeLibrarySafeHandle module = PInvoke.LoadLibrary(DllName);
+        if (!module.IsInvalid)
         {
-            bool result = Kernel32.GetProcAddress(module, ADL_Method) != IntPtr.Zero;
-            Kernel32.FreeLibrary(module);
+            bool result = PInvoke.GetProcAddress(module, ADL_Method) != IntPtr.Zero;
+            module.Dispose();
             return result;
         }
 
@@ -193,12 +194,12 @@ internal static class AtiAdlxx
 
     public static ADLStatus ADL2_Adapter_AdapterInfo_Get(ref IntPtr context, ADLAdapterInfo[] info)
     {
-        int elementSize = Marshal.SizeOf(typeof(ADLAdapterInfo));
+        int elementSize = Marshal.SizeOf<ADLAdapterInfo>();
         int size = info.Length * elementSize;
         IntPtr ptr = Marshal.AllocHGlobal(size);
         ADLStatus result = ADL2_Adapter_AdapterInfo_Get(context, ptr, size);
         for (int i = 0; i < info.Length; i++)
-            info[i] = (ADLAdapterInfo)Marshal.PtrToStructure((IntPtr)((long)ptr + (i * elementSize)), typeof(ADLAdapterInfo));
+            info[i] = Marshal.PtrToStructure<ADLAdapterInfo>((IntPtr)((long)ptr + (i * elementSize)));
 
         Marshal.FreeHGlobal(ptr);
 
@@ -643,7 +644,8 @@ internal static class AtiAdlxx
     }
 
     //Structure containing information to start power management logging.
-    [StructLayout(LayoutKind.Explicit)]
+    //Size = 64: the native struct also has int ulReserved[14] after the pointer, and ADL can write all of it
+    [StructLayout(LayoutKind.Explicit, Size = 64)]
     internal struct ADLPMLogStartOutput
     {
         /// Pointer to memory address containing logging data

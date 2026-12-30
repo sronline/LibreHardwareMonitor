@@ -1,4 +1,6 @@
 ﻿using System;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Threading;
 
 namespace LibreHardwareMonitor.Hardware;
@@ -9,6 +11,7 @@ internal static class Mutexes
     private static Mutex _isaBusMutex;
     private static Mutex _pciBusMutex;
     private static Mutex _razerMutex;
+    private static Mutex _usbSensors;
 
     /// <summary>
     /// Opens the mutexes.
@@ -19,12 +22,21 @@ internal static class Mutexes
         _pciBusMutex = CreateOrOpenExistingMutex("Global\\Access_PCI");
         _ecMutex = CreateOrOpenExistingMutex("Global\\Access_EC");
         _razerMutex = CreateOrOpenExistingMutex("Global\\RazerReadWriteGuardMutex");
+        _usbSensors = CreateOrOpenExistingMutex("Global\\Access_USB_Sensors");
 
         static Mutex CreateOrOpenExistingMutex(string name)
         {
             try
             {
-                return new Mutex(false, name);
+                var worldRule = new MutexAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), MutexRights.FullControl, AccessControlType.Allow);
+                var mutexSecurity = new MutexSecurity();
+                mutexSecurity.AddAccessRule(worldRule);
+
+#if NETFRAMEWORK
+                return new Mutex(false, name, out _, mutexSecurity);
+#else
+                return MutexAcl.Create(false, name, out _, mutexSecurity);
+#endif
             }
             catch (UnauthorizedAccessException)
             {
@@ -48,9 +60,19 @@ internal static class Mutexes
     public static void Close()
     {
         _isaBusMutex?.Close();
+        _isaBusMutex = null;
+
         _pciBusMutex?.Close();
+        _pciBusMutex = null;
+
         _ecMutex?.Close();
+        _ecMutex = null;
+
         _razerMutex?.Close();
+        _razerMutex = null;
+
+        _usbSensors?.Close();
+        _usbSensors = null;
     }
 
     public static bool WaitIsaBus(int millisecondsTimeout)
@@ -91,6 +113,16 @@ internal static class Mutexes
     public static void ReleaseRazer()
     {
         _razerMutex?.ReleaseMutex();
+    }
+
+    public static bool WaitUsbSensors(int millisecondsTimeout)
+    {
+        return WaitMutex(_usbSensors, millisecondsTimeout);
+    }
+
+    public static void ReleaseUsbSensors()
+    {
+        _usbSensors?.ReleaseMutex();
     }
 
     private static bool WaitMutex(Mutex mutex, int millisecondsTimeout)

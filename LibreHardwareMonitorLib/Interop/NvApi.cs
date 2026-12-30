@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using Windows.Win32;
 
 namespace LibreHardwareMonitor.Interop;
 
@@ -22,34 +23,40 @@ internal static class NvApi
     public const int THERMAL_SENSOR_RESERVED_COUNT = 8;
     public const int THERMAL_SENSOR_TEMPERATURE_COUNT = 32;
 
+    public const uint NVAPI_I2C_SPEED_DEPRECATED = 0xFFFF;
+
     private const string DllName = "nvapi.dll";
     private const string DllName64 = "nvapi64.dll";
 
-    public static readonly NvAPI_EnumNvidiaDisplayHandleDelegate NvAPI_EnumNvidiaDisplayHandle;
-    public static readonly NvAPI_EnumPhysicalGPUsDelegate NvAPI_EnumPhysicalGPUs;
-    public static readonly NvAPI_GetDisplayDriverVersionDelegate NvAPI_GetDisplayDriverVersion;
-    public static readonly NvAPI_GetPhysicalGPUsFromDisplayDelegate NvAPI_GetPhysicalGPUsFromDisplay;
-    public static readonly NvAPI_GPU_ClientFanCoolersGetControlDelegate NvAPI_GPU_ClientFanCoolersGetControl;
-    public static readonly NvAPI_GPU_ClientFanCoolersGetStatusDelegate NvAPI_GPU_ClientFanCoolersGetStatus;
-    public static readonly NvAPI_GPU_ClientFanCoolersSetControlDelegate NvAPI_GPU_ClientFanCoolersSetControl;
-    public static readonly NvAPI_GPU_ClientPowerTopologyGetStatusDelegate NvAPI_GPU_ClientPowerTopologyGetStatus;
-    public static readonly NvAPI_GPU_GetAllClockFrequenciesDelegate NvAPI_GPU_GetAllClockFrequencies;
-    public static readonly NvAPI_GPU_GetAllClocksDelegate NvAPI_GPU_GetAllClocks;
-    public static readonly NvAPI_GPU_GetBusIdDelegate NvAPI_GPU_GetBusId;
-    public static readonly NvAPI_GPU_GetCoolerSettingsDelegate NvAPI_GPU_GetCoolerSettings;
-    public static readonly NvAPI_GPU_GetDynamicPstatesInfoExDelegate NvAPI_GPU_GetDynamicPstatesInfoEx;
-    public static readonly NvAPI_GPU_GetMemoryInfoDelegate NvAPI_GPU_GetMemoryInfo;
-    public static readonly NvAPI_GPU_GetPCIIdentifiersDelegate NvAPI_GPU_GetPCIIdentifiers;
-    public static readonly NvAPI_GPU_GetTachReadingDelegate NvAPI_GPU_GetTachReading;
-    public static readonly NvAPI_GPU_GetThermalSettingsDelegate NvAPI_GPU_GetThermalSettings;
-    public static readonly NvAPI_GPU_GetUsagesDelegate NvAPI_GPU_GetUsages;
-    public static readonly NvAPI_GPU_SetCoolerLevelsDelegate NvAPI_GPU_SetCoolerLevels;
-    public static readonly NvAPI_GPU_GetThermalSensorsDelegate NvAPI_GPU_ThermalGetSensors;
+    public static NvAPI_EnumNvidiaDisplayHandleDelegate NvAPI_EnumNvidiaDisplayHandle { get; internal set; }
+    public static NvAPI_EnumPhysicalGPUsDelegate NvAPI_EnumPhysicalGPUs { get; internal set; }
+    public static NvAPI_GetDisplayDriverVersionDelegate NvAPI_GetDisplayDriverVersion { get; internal set; }
+    public static NvAPI_GetPhysicalGPUsFromDisplayDelegate NvAPI_GetPhysicalGPUsFromDisplay { get; internal set; }
+    public static NvAPI_GPU_ClientFanCoolersGetControlDelegate NvAPI_GPU_ClientFanCoolersGetControl { get; internal set; }
+    public static NvAPI_GPU_ClientFanCoolersGetStatusDelegate NvAPI_GPU_ClientFanCoolersGetStatus { get; internal set; }
+    public static NvAPI_GPU_ClientFanCoolersSetControlDelegate NvAPI_GPU_ClientFanCoolersSetControl { get; internal set; }
+    public static NvAPI_GPU_ClientPowerTopologyGetStatusDelegate NvAPI_GPU_ClientPowerTopologyGetStatus { get; internal set; }
+    public static NvAPI_GPU_GetAllClockFrequenciesDelegate NvAPI_GPU_GetAllClockFrequencies { get; internal set; }
+    public static NvAPI_GPU_GetAllClocksDelegate NvAPI_GPU_GetAllClocks { get; internal set; }
+    public static NvAPI_GPU_GetBusIdDelegate NvAPI_GPU_GetBusId { get; internal set; }
+    public static NvAPI_GPU_GetBusSlotIdDelegate NvAPI_GPU_GetBusSlotId { get; internal set; }
+    public static NvAPI_GPU_GetCoolerSettingsDelegate NvAPI_GPU_GetCoolerSettings { get; internal set; }
+    public static NvAPI_GPU_GetDynamicPstatesInfoExDelegate NvAPI_GPU_GetDynamicPstatesInfoEx { get; internal set; }
+    public static NvAPI_GPU_GetMemoryInfoDelegate NvAPI_GPU_GetMemoryInfo { get; internal set; }
+    public static NvAPI_GPU_GetMemoryInfoExDelegate NvAPI_GPU_GetMemoryInfoEx { get; internal set; }
+    public static NvAPI_GPU_GetPCIIdentifiersDelegate NvAPI_GPU_GetPCIIdentifiers { get; internal set; }
+    public static NvAPI_GPU_GetTachReadingDelegate NvAPI_GPU_GetTachReading { get; internal set; }
+    public static NvAPI_GPU_GetThermalSettingsDelegate NvAPI_GPU_GetThermalSettings { get; internal set; }
+    public static NvAPI_GPU_GetUsagesDelegate NvAPI_GPU_GetUsages { get; internal set; }
+    public static NvAPI_GPU_SetCoolerLevelsDelegate NvAPI_GPU_SetCoolerLevels { get; internal set; }
+    public static NvAPI_GPU_GetThermalSensorsDelegate NvAPI_GPU_GetThermalSensors { get; internal set; }
+    public static NvAPI_I2CReadExDelegate NvAPI_I2CReadEx { get; internal set; }
+    public static NvAPI_GPU_ClientVoltRailsGetStatusDelegate NvAPI_GPU_ClientVoltRailsGetStatus { get; internal set; }
 
-    private static readonly NvAPI_GetInterfaceVersionStringDelegate _nvAPI_GetInterfaceVersionString;
-    private static readonly NvAPI_GPU_GetFullNameDelegate _nvAPI_GPU_GetFullName;
+    private static NvAPI_GetInterfaceVersionStringDelegate _nvAPI_GetInterfaceVersionString;
+    private static NvAPI_GPU_GetFullNameDelegate _nvAPI_GPU_GetFullName;
 
-    static NvApi()
+    public static void Initialize()
     {
         NvAPI_InitializeDelegate nvApiInitialize;
 
@@ -58,7 +65,7 @@ internal static class NvApi
             if (!DllExists())
                 return;
 
-            GetDelegate(0x0150E828, out nvApiInitialize);
+            nvApiInitialize = GetDelegate<NvAPI_InitializeDelegate>(0x0150E828);
         }
         catch (Exception e) when (e is DllNotFoundException or ArgumentNullException or EntryPointNotFoundException or BadImageFormatException)
         {
@@ -67,28 +74,32 @@ internal static class NvApi
 
         if (nvApiInitialize() == NvStatus.OK)
         {
-            GetDelegate(0xE3640A56, out NvAPI_GPU_GetThermalSettings);
-            GetDelegate(0xCEEE8E9F, out _nvAPI_GPU_GetFullName);
-            GetDelegate(0x9ABDD40D, out NvAPI_EnumNvidiaDisplayHandle);
-            GetDelegate(0x34EF9506, out NvAPI_GetPhysicalGPUsFromDisplay);
-            GetDelegate(0xE5AC921F, out NvAPI_EnumPhysicalGPUs);
-            GetDelegate(0x5F608315, out NvAPI_GPU_GetTachReading);
-            GetDelegate(0x1BD69F49, out NvAPI_GPU_GetAllClocks);
-            GetDelegate(0x60DED2ED, out NvAPI_GPU_GetDynamicPstatesInfoEx);
-            GetDelegate(0x189A1FDF, out NvAPI_GPU_GetUsages);
-            GetDelegate(0xDA141340, out NvAPI_GPU_GetCoolerSettings);
-            GetDelegate(0x891FA0AE, out NvAPI_GPU_SetCoolerLevels);
-            GetDelegate(0x774AA982, out NvAPI_GPU_GetMemoryInfo);
-            GetDelegate(0xF951A4D1, out NvAPI_GetDisplayDriverVersion);
-            GetDelegate(0x01053FA5, out _nvAPI_GetInterfaceVersionString);
-            GetDelegate(0x2DDFB66E, out NvAPI_GPU_GetPCIIdentifiers);
-            GetDelegate(0x1BE0B8E5, out NvAPI_GPU_GetBusId);
-            GetDelegate(0x35AED5E8, out NvAPI_GPU_ClientFanCoolersGetStatus);
-            GetDelegate(0xDCB616C3, out NvAPI_GPU_GetAllClockFrequencies);
-            GetDelegate(0x814B209F, out NvAPI_GPU_ClientFanCoolersGetControl);
-            GetDelegate(0xA58971A5, out NvAPI_GPU_ClientFanCoolersSetControl);
-            GetDelegate(0x0EDCF624E, out NvAPI_GPU_ClientPowerTopologyGetStatus);
-            GetDelegate(0x65FE3AAD, out NvAPI_GPU_ThermalGetSensors);
+            NvAPI_GPU_GetThermalSettings = GetDelegate<NvAPI_GPU_GetThermalSettingsDelegate>(0xE3640A56);
+            _nvAPI_GPU_GetFullName = GetDelegate<NvAPI_GPU_GetFullNameDelegate>(0xCEEE8E9F);
+            NvAPI_EnumNvidiaDisplayHandle = GetDelegate<NvAPI_EnumNvidiaDisplayHandleDelegate>(0x9ABDD40D);
+            NvAPI_GetPhysicalGPUsFromDisplay = GetDelegate<NvAPI_GetPhysicalGPUsFromDisplayDelegate>(0x34EF9506);
+            NvAPI_EnumPhysicalGPUs = GetDelegate<NvAPI_EnumPhysicalGPUsDelegate>(0xE5AC921F);
+            NvAPI_GPU_GetTachReading = GetDelegate<NvAPI_GPU_GetTachReadingDelegate>(0x5F608315);
+            NvAPI_GPU_GetAllClocks = GetDelegate<NvAPI_GPU_GetAllClocksDelegate>(0x1BD69F49);
+            NvAPI_GPU_GetDynamicPstatesInfoEx = GetDelegate<NvAPI_GPU_GetDynamicPstatesInfoExDelegate>(0x60DED2ED);
+            NvAPI_GPU_GetUsages = GetDelegate<NvAPI_GPU_GetUsagesDelegate>(0x189A1FDF);
+            NvAPI_GPU_GetCoolerSettings = GetDelegate<NvAPI_GPU_GetCoolerSettingsDelegate>(0xDA141340);
+            NvAPI_GPU_SetCoolerLevels = GetDelegate<NvAPI_GPU_SetCoolerLevelsDelegate>(0x891FA0AE);
+            NvAPI_GPU_GetMemoryInfo = GetDelegate<NvAPI_GPU_GetMemoryInfoDelegate>(0x774AA982);
+            NvAPI_GPU_GetMemoryInfoEx = GetDelegate<NvAPI_GPU_GetMemoryInfoExDelegate>(0xC0599498);
+            NvAPI_GetDisplayDriverVersion = GetDelegate<NvAPI_GetDisplayDriverVersionDelegate>(0xF951A4D1);
+            _nvAPI_GetInterfaceVersionString = GetDelegate<NvAPI_GetInterfaceVersionStringDelegate>(0x01053FA5);
+            NvAPI_GPU_GetPCIIdentifiers = GetDelegate<NvAPI_GPU_GetPCIIdentifiersDelegate>(0x2DDFB66E);
+            NvAPI_GPU_GetBusId = GetDelegate<NvAPI_GPU_GetBusIdDelegate>(0x1BE0B8E5);
+            NvAPI_GPU_GetBusSlotId = GetDelegate<NvAPI_GPU_GetBusSlotIdDelegate>(0x2A0A350F);
+            NvAPI_GPU_ClientFanCoolersGetStatus = GetDelegate<NvAPI_GPU_ClientFanCoolersGetStatusDelegate>(0x35AED5E8);
+            NvAPI_GPU_GetAllClockFrequencies = GetDelegate<NvAPI_GPU_GetAllClockFrequenciesDelegate>(0xDCB616C3);
+            NvAPI_GPU_ClientFanCoolersGetControl = GetDelegate<NvAPI_GPU_ClientFanCoolersGetControlDelegate>(0x814B209F);
+            NvAPI_GPU_ClientFanCoolersSetControl = GetDelegate<NvAPI_GPU_ClientFanCoolersSetControlDelegate>(0xA58971A5);
+            NvAPI_GPU_ClientPowerTopologyGetStatus = GetDelegate<NvAPI_GPU_ClientPowerTopologyGetStatusDelegate>(0x0EDCF624E);
+            NvAPI_GPU_GetThermalSensors = GetDelegate<NvAPI_GPU_GetThermalSensorsDelegate>(0x65FE3AAD);
+            NvAPI_I2CReadEx = GetDelegate<NvAPI_I2CReadExDelegate>(0x4D7B0709);
+            NvAPI_GPU_ClientVoltRailsGetStatus = GetDelegate<NvAPI_GPU_ClientVoltRailsGetStatusDelegate>(0x465F9BCF);
 
             IsAvailable = true;
         }
@@ -131,6 +142,9 @@ internal static class NvApi
     public delegate NvStatus NvAPI_GPU_GetBusIdDelegate(NvPhysicalGpuHandle gpuHandle, out uint busId);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate NvStatus NvAPI_GPU_GetBusSlotIdDelegate(NvPhysicalGpuHandle gpuHandle, out uint busSlotId);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate NvStatus NvAPI_GPU_GetCoolerSettingsDelegate(NvPhysicalGpuHandle gpuHandle, NvCoolerTarget coolerTarget, ref NvCoolerSettings NvCoolerSettings);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -138,6 +152,9 @@ internal static class NvApi
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate NvStatus NvAPI_GPU_GetMemoryInfoDelegate(NvDisplayHandle displayHandle, ref NvMemoryInfo nvMemoryInfo);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate NvStatus NvAPI_GPU_GetMemoryInfoExDelegate(NvPhysicalGpuHandle gpuHandle, ref NvMemoryInfoEx nvMemoryInfo);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate NvStatus NvAPI_GPU_GetPCIIdentifiersDelegate(NvPhysicalGpuHandle gpuHandle, out uint deviceId, out uint subSystemId, out uint revisionId, out uint extDeviceId);
@@ -156,6 +173,12 @@ internal static class NvApi
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     public delegate NvStatus NvAPI_GPU_SetCoolerLevelsDelegate(NvPhysicalGpuHandle gpuHandle, int coolerIndex, ref NvCoolerLevels NvCoolerLevels);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate NvStatus NvAPI_I2CReadExDelegate(NvPhysicalGpuHandle gpuHandle, ref NvI2CInfo i2cInfo, ref uint readData);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate NvStatus NvAPI_GPU_ClientVoltRailsGetStatusDelegate(NvPhysicalGpuHandle gpuHandle, ref NvGpuClientVoltRailsStatus status);
 
     public enum NvFanControlMode : uint
     {
@@ -188,7 +211,18 @@ internal static class NvApi
         BusInterface // Bus
     }
 
-    public static bool IsAvailable { get; }
+    public enum NvI2CSpeed : uint
+    {
+        Default = 0,
+        Speed3Khz = 1,
+        Speed10Khz = 2,
+        Speed33Khz = 3,
+        Speed100Khz = 4,
+        Speed200Khz = 5,
+        Speed400Khz = 6
+    }
+
+    public static bool IsAvailable { get; private set; }
 
     [DllImport(DllName, EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl, PreserveSig = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -216,23 +250,27 @@ internal static class NvApi
         return status;
     }
 
-    private static void GetDelegate<T>(uint id, out T newDelegate) where T : class
+    private static T GetDelegate<T>(uint id) where T : class
     {
         IntPtr ptr = Environment.Is64BitProcess ? NvAPI64_QueryInterface(id) : NvAPI32_QueryInterface(id);
 
         if (ptr != IntPtr.Zero)
-            newDelegate = Marshal.GetDelegateForFunctionPointer(ptr, typeof(T)) as T;
+        {
+            return Marshal.GetDelegateForFunctionPointer<T>(ptr);
+        }
         else
-            newDelegate = null;
+        {
+            return null;
+        }
     }
 
     public static bool DllExists()
     {
-        IntPtr module = Kernel32.LoadLibrary(Environment.Is64BitProcess ? DllName64 : DllName);
-        if (module == IntPtr.Zero)
+        FreeLibrarySafeHandle module = PInvoke.LoadLibrary(Environment.Is64BitProcess ? DllName64 : DllName);
+        if (module.IsInvalid)
             return false;
 
-        Kernel32.FreeLibrary(module);
+        module.Dispose();
         return true;
     }
 
@@ -548,6 +586,24 @@ internal static class NvApi
         public uint CurrentAvailableDedicatedVideoMemory;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NvMemoryInfoEx
+    {
+        public uint Version;
+        public ulong DedicatedVideoMemory;
+        public ulong AvailableDedicatedVideoMemory;
+        public ulong SystemVideoMemory;
+        public ulong SharedSystemMemory;
+
+        public ulong CurrentAvailableDedicatedVideoMemory;
+
+        public ulong DedicatedVideoMemoryEvictionsSize;
+        public ulong DedicatedVideoMemoryEvictionCount;
+
+        public ulong DedicatedVideoMemoryPromotionsSize;
+        public ulong DedicatedVideoMemoryPromotionCount;
+    }
+
     [StructLayout(LayoutKind.Sequential, Pack = 8)]
     internal struct NvDisplayDriverVersion
     {
@@ -570,6 +626,17 @@ internal static class NvApi
 
         [MarshalAs(UnmanagedType.ByValArray, SizeConst = MAX_GPU_PUBLIC_CLOCKS)]
         public NvGpuClockFrequenciesDomain[] Clocks;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 0x4C)]
+    internal unsafe struct NvGpuClientVoltRailsStatus
+    {
+        [FieldOffset(0x00)] public uint Version;
+
+        [FieldOffset(0x04)] public fixed uint _reserved[17]; //Unknown
+
+        [FieldOffset(0x28)] public uint CoreMicrovolts;
+        [FieldOffset(0x2C)] public uint CoreMicrovoltsHigh;
     }
 
     internal enum NvGpuPublicClockId
@@ -605,6 +672,23 @@ internal static class NvApi
         public uint Frequency;
 
         public bool IsPresent => (_isPresent & 1) != 0;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    internal struct NvI2CInfo
+    {
+        public uint Version;
+        public uint DisplayMask;
+        public byte IsDDCPort;
+        public byte I2CDevAddress;
+        public IntPtr I2CRegAddress;
+        public uint RegAddrSize;
+        public IntPtr Data;
+        public uint Size;
+        public uint I2CSpeed;
+        public NvI2CSpeed I2CSpeedKhz;
+        public byte PortId;
+        public uint IsPortIdSet;
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]

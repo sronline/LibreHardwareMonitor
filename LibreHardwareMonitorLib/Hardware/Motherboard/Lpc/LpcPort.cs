@@ -4,35 +4,50 @@
 // Partial Copyright (C) Michael Möller <mmoeller@openhardwaremonitor.org> and Contributors.
 // All Rights Reserved.
 
+using LibreHardwareMonitor.KernelDriver;
+
 namespace LibreHardwareMonitor.Hardware.Motherboard.Lpc;
 
 internal class LpcPort
 {
+    private readonly ILpcPort _lpcPort;
+    private ushort _nuvotonChipId;
+
     public LpcPort(ushort registerPort, ushort valuePort)
     {
         RegisterPort = registerPort;
         ValuePort = valuePort;
+        _lpcPort = HardwareDriver.Instance.CreateLpcPort();
+        _lpcPort.SelectSlot(registerPort == 0x2e ? 0 : 1);
     }
 
     public ushort RegisterPort { get; }
 
     public ushort ValuePort { get; }
 
+    public byte ReadIoPort(ushort port)
+    {
+        return _lpcPort.ReadPort(port);
+    }
+
+    public void WriteIoPort(ushort port, byte value)
+    {
+        _lpcPort.WritePort(port, value);
+    }
+
     public byte ReadByte(byte register)
     {
-        Ring0.WriteIoPort(RegisterPort, register);
-        return Ring0.ReadIoPort(ValuePort);
+        return _lpcPort.ReadByte(register);
     }
 
     public void WriteByte(byte register, byte value)
     {
-        Ring0.WriteIoPort(RegisterPort, register);
-        Ring0.WriteIoPort(ValuePort, value);
+        _lpcPort.WriteByte(register, value);
     }
 
     public ushort ReadWord(byte register)
     {
-        return (ushort)((ReadByte(register) << 8) | ReadByte((byte)(register + 1)));
+        return _lpcPort.ReadWord(register);
     }
 
     public bool TryReadWord(byte register, out ushort value)
@@ -41,65 +56,88 @@ internal class LpcPort
         return value != 0xFFFF;
     }
 
+    public void FindBars()
+    {
+        _lpcPort.FindBars();
+    }
+
+    public ISuperIoRegister CreateSuperIoRegister(SuperIoRuntimeRegistration registration)
+    {
+        if (registration.Vendor == SuperIoRuntimeVendor.NuvotonWinbond)
+        {
+            _nuvotonChipId = (ushort)(registration.RawChipId >> 16);
+        }
+
+        return _lpcPort.CreateSuperIoRegister(registration);
+    }
+
     public void Select(byte logicalDeviceNumber)
     {
-        Ring0.WriteIoPort(RegisterPort, DEVICE_SELECT_REGISTER);
-        Ring0.WriteIoPort(ValuePort, logicalDeviceNumber);
+        _lpcPort.SelectLogicalDevice(logicalDeviceNumber);
     }
 
     public void WinbondNuvotonFintekEnter()
     {
-        Ring0.WriteIoPort(RegisterPort, 0x87);
-        Ring0.WriteIoPort(RegisterPort, 0x87);
+        _lpcPort.EnterConfigurationMode(SuperIoConfigurationMode.WinbondNuvotonFintek);
     }
 
     public void WinbondNuvotonFintekExit()
     {
-        Ring0.WriteIoPort(RegisterPort, 0xAA);
+        _lpcPort.ExitConfigurationMode(SuperIoConfigurationMode.WinbondNuvotonFintek);
+    }
+
+    public bool TryEnableNct6701DHardwareMonitor(ushort expectedChipId)
+    {
+        const byte activationRegister = 0x30;
+        const byte enabledValue = 0x01;
+
+        byte activationState = ReadByte(activationRegister);
+
+        if (_lpcPort is INct6701DHardwareMonitorActivation activation)
+        {
+            return (activationState != byte.MaxValue && (activationState & enabledValue) != 0) ||
+                   activation.TryEnableNct6701DHardwareMonitor(expectedChipId);
+        }
+
+        if (activationState == 0)
+            WriteByte(activationRegister, enabledValue);
+
+        return true;
+    }
+
+    public void NuvotonDisableIOSpaceLock(ushort expectedChipId)
+    {
+        _nuvotonChipId = expectedChipId;
+        _lpcPort.DisableNuvotonHardwareMonitorIoSpaceLock(expectedChipId);
     }
 
     public void NuvotonDisableIOSpaceLock()
     {
-        byte options = ReadByte(NUVOTON_HARDWARE_MONITOR_IO_SPACE_LOCK);
-        // if the i/o space lock is enabled
-        if ((options & 0x10) > 0)
+        if (_nuvotonChipId != 0)
         {
-            // disable the i/o space lock
-            WriteByte(NUVOTON_HARDWARE_MONITOR_IO_SPACE_LOCK, (byte)(options & ~0x10));
+            _lpcPort.DisableNuvotonHardwareMonitorIoSpaceLock(_nuvotonChipId);
         }
     }
 
     public void IT87Enter()
     {
-        Ring0.WriteIoPort(RegisterPort, 0x87);
-        Ring0.WriteIoPort(RegisterPort, 0x01);
-        Ring0.WriteIoPort(RegisterPort, 0x55);
-        Ring0.WriteIoPort(RegisterPort, RegisterPort == 0x4E ? (byte)0xAA : (byte)0x55);
+        _lpcPort.EnterConfigurationMode(SuperIoConfigurationMode.IteLegacy);
     }
 
     public void IT87Exit()
     {
-        // Do not exit config mode for secondary super IO.
-        if (RegisterPort != 0x4E)
-        {
-            Ring0.WriteIoPort(RegisterPort, CONFIGURATION_CONTROL_REGISTER);
-            Ring0.WriteIoPort(ValuePort, 0x02);
-        }
+        _lpcPort.ExitConfigurationMode(SuperIoConfigurationMode.IteLegacy);
     }
 
     public void SmscEnter()
     {
-        Ring0.WriteIoPort(RegisterPort, 0x55);
+        _lpcPort.EnterConfigurationMode(SuperIoConfigurationMode.Smsc);
     }
 
     public void SmscExit()
     {
-        Ring0.WriteIoPort(RegisterPort, 0xAA);
+        _lpcPort.ExitConfigurationMode(SuperIoConfigurationMode.Smsc);
     }
 
-    // ReSharper disable InconsistentNaming
-    private const byte CONFIGURATION_CONTROL_REGISTER = 0x02;
-    private const byte DEVICE_SELECT_REGISTER = 0x07;
-    private const byte NUVOTON_HARDWARE_MONITOR_IO_SPACE_LOCK = 0x28;
-    // ReSharper restore InconsistentNaming
+    public void Close() => _lpcPort.Close();
 }

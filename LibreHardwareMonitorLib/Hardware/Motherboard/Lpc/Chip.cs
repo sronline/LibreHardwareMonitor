@@ -1,4 +1,4 @@
-﻿// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 // If a copy of the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 // Copyright (C) LibreHardwareMonitor and Contributors.
 // Partial Copyright (C) Michael Möller <mmoeller@openhardwaremonitor.org> and Contributors.
@@ -33,11 +33,13 @@ internal enum Chip : ushort
     IT8625E = 0x8625,
     IT8628E = 0x8628,
     IT8631E = 0x8631,
+    IT8638E = 0x8638,
     IT8655E = 0x8655,
     IT8665E = 0x8665,
     IT8686E = 0x8686,
     IT8688E = 0x8688,
     IT8689E = 0x8689,
+    IT8696E = 0x8696,
     IT8705F = 0x8705,
     IT8712F = 0x8712,
     IT8716F = 0x8716,
@@ -53,6 +55,7 @@ internal enum Chip : ushort
     IT87952E = 0x8695,
 
     NCT6116D = 0xD282,
+    NCT5585D = 0xFFF0, // Chip reports 0xD42A but that's in use
     NCT610XD = 0xC452,
     NCT6771F = 0xB470,
     NCT6776F = 0xC330,
@@ -64,12 +67,15 @@ internal enum Chip : ushort
     NCT6795D = 0xD352,
     NCT6796D = 0xD423,
     NCT6796DR = 0xD42A,
+    NCT6796DS = 0xFFF1, // Chip reports 0xD802 but that's in use
     NCT6797D = 0xD451,
     NCT6798D = 0xD42B,
     NCT6686D = 0xD440,
     NCT6687D = 0xD592,
+    NCT6687DR = 0xFFFF, // Dummy Entry for MSI AM5/LGA1851 Motherboards
     NCT6683D = 0xC732,
     NCT6799D = 0xD802,
+    NCT6701D = 0xD806,
 
     W83627DHG = 0xA020,
     W83627DHGP = 0xB070,
@@ -107,11 +113,13 @@ internal class ChipName
             case Chip.IT8625E: return "ITE IT8625E";
             case Chip.IT8628E: return "ITE IT8628E";
             case Chip.IT8631E: return "ITE IT8631E";
+            case Chip.IT8638E: return "ITE IT8638E";
             case Chip.IT8655E: return "ITE IT8655E";
             case Chip.IT8665E: return "ITE IT8665E";
             case Chip.IT8686E: return "ITE IT8686E";
             case Chip.IT8688E: return "ITE IT8688E";
             case Chip.IT8689E: return "ITE IT8689E";
+            case Chip.IT8696E: return "ITE IT8696E";
             case Chip.IT8705F: return "ITE IT8705F";
             case Chip.IT8712F: return "ITE IT8712F";
             case Chip.IT8716F: return "ITE IT8716F";
@@ -127,6 +135,7 @@ internal class ChipName
             case Chip.IT87952E: return "ITE IT87952E";
 
             case Chip.NCT6116D: return "Nuvoton NCT6116D";
+            case Chip.NCT5585D: return "Nuvoton NCT5585D";
             case Chip.NCT610XD: return "Nuvoton NCT6102D/NCT6104D/NCT6106D";
             case Chip.NCT6771F: return "Nuvoton NCT6771F";
             case Chip.NCT6776F: return "Nuvoton NCT6776F";
@@ -138,12 +147,15 @@ internal class ChipName
             case Chip.NCT6795D: return "Nuvoton NCT6795D";
             case Chip.NCT6796D: return "Nuvoton NCT6796D";
             case Chip.NCT6796DR: return "Nuvoton NCT6796D-R";
+            case Chip.NCT6796DS: return "Nuvoton NCT6796D-S";
             case Chip.NCT6797D: return "Nuvoton NCT6797D";
             case Chip.NCT6798D: return "Nuvoton NCT6798D";
             case Chip.NCT6799D: return "Nuvoton NCT6799D";
             case Chip.NCT6686D: return "Nuvoton NCT6686D";
             case Chip.NCT6687D: return "Nuvoton NCT6687D";
+            case Chip.NCT6687DR: return "Nuvoton NCT6687D-R";
             case Chip.NCT6683D: return "Nuvoton NCT6683D";
+            case Chip.NCT6701D: return "Nuvoton NCT6701D";
 
             case Chip.W83627DHG: return "Winbond W83627DHG";
             case Chip.W83627DHGP: return "Winbond W83627DHG-P";
